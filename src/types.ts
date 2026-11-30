@@ -129,7 +129,15 @@ export type AgentSessionPhase =
    * into the store, and tells the planner to carry on with the squash-merge
    * the `review` label held back.
    */
-  | "approval";
+  | "approval"
+  /**
+   * GitHub refused a squash-merge because the base branch has advanced since
+   * the PR was last updated ("Base branch was modified"). This is a nominal
+   * lifecycle outcome — the PR needs a rebase — not an error. The planner
+   * responds by scheduling a `resolve-conflicts` action to bring the branch
+   * up to date, then resumes the normal review-and-merge flow.
+   */
+  | "rebase-needed";
 
 export type AgentSessionStatus = "in_progress" | "completed" | "failed";
 

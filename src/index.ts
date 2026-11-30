@@ -1250,6 +1250,7 @@ async function runEngine(
           repo: config.repo,
           issues: snapshot.issues,
           pullRequests: snapshot.pullRequests,
+          agentSessions: snapshot.agentSessions,
           ...(config.projectMode ? { projectMode: config.projectMode } : {}),
           checksTimeoutMs: config.checksTimeoutMs,
         };
@@ -1273,7 +1274,9 @@ async function runEngine(
 
           actionCooldowns.recordSuccess(repoActionKey(ctx.repoKey, action));
 
-          if (result.incompleteImplementation) {
+          if (result.mergeDeferred) {
+            note(`↻ base branch moved on — needs a rebase before it can merge`, 2);
+          } else if (result.incompleteImplementation) {
             note(`⚠ interrupted — pushed what was finished as an INCOMPLETE draft PR`, 2);
           } else if (result.noCommitsPushed) {
             note(`✓ done — no new commits pushed to branch (Claude ran but made no changes)`, 2);
@@ -1281,7 +1284,7 @@ async function runEngine(
             note(`✓ done`, 2);
           }
 
-          if (action.type === "squash-merge") {
+          if (action.type === "squash-merge" && !result.mergeDeferred) {
             const mergedIssueNumbers = new Set<number>();
             const mergedPR = snapshot.pullRequests.find((p) => p.number === action.pullRequestNumber);
             if (mergedPR) {

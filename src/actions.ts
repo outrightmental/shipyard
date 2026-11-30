@@ -4,7 +4,9 @@ import {
   REVIEW_LABEL,
   reviewApprovalState,
 } from "./orchestrator.js";
+import { BaseBranchModifiedError } from "./github.js";
 import type {
+  AgentSession,
   AgentSessionPhase,
   AgentSessionResult,
   AgentSessionStatus,
@@ -178,7 +180,19 @@ export interface ExecuteActionContext {
    * limit to decide that checks are stuck. Defaults to DEFAULT_CHECKS_TIMEOUT_MS.
    */
   checksTimeoutMs?: number;
+  /**
+   * All agent sessions from the snapshot — used to count prior rebase-needed
+   * attempts on a PR before escalating to a genuine failure.
+   */
+  agentSessions?: ReadonlyArray<AgentSession>;
 }
+
+/**
+ * How many consecutive `rebase-needed` sessions a PR may accumulate before
+ * the next base-branch-modified merge refusal is treated as a genuine failure
+ * rather than another nominal rebase cycle.
+ */
+export const MAX_REBASE_BEFORE_FAILURE = 3;
 
 function findIssue(context: ExecuteActionContext, issueNumber: number): Issue {
   const issue = context.issues.find((candidate) => candidate.number === issueNumber);
@@ -333,6 +347,13 @@ export interface ExecuteActionResult {
    * salvaged and pushed as an incomplete draft PR. The issue is not done.
    */
   incompleteImplementation?: boolean;
+  /**
+   * True when a `squash-merge` action returned without merging because GitHub
+   * refused the merge for a stale base branch (the nominal `rebase-needed`
+   * path). The PR was NOT merged, so callers must not treat its issues as
+   * closed — no merge-grace, no "merged" lifecycle broadcast.
+   */
+  mergeDeferred?: boolean;
 }
 
 export async function executeAction(
@@ -695,11 +716,48 @@ export async function executeAction(
       if (pullRequest.draft && gitHubClient.markPullRequestReadyForReview) {
         await gitHubClient.markPullRequestReadyForReview(action.pullRequestNumber);
       }
-      await gitHubClient.squashMergePullRequest(
-        action.pullRequestNumber,
-        action.pullRequestTitle,
-        mergedBody,
-      );
+      try {
+        await gitHubClient.squashMergePullRequest(
+          action.pullRequestNumber,
+          action.pullRequestTitle,
+          mergedBody,
+        );
+      } catch (error) {
+        if (error instanceof BaseBranchModifiedError) {
+          // The base branch advanced since the PR was last updated — a nominal
+          // part of the SDLC. Count prior rebase-needed sessions to guard
+          // against an infinite loop; if we have already hit the limit, let
+          // the error propagate as a genuine failure.
+          const priorRebases = (context.agentSessions ?? []).filter(
+            (s) =>
+              s.pullRequestNumber === action.pullRequestNumber &&
+              s.phase === "rebase-needed" &&
+              s.status === "completed",
+          ).length;
+          if (priorRebases < MAX_REBASE_BEFORE_FAILURE) {
+            console.log(
+              `[shipyard] PR #${action.pullRequestNumber}: base branch was modified — ` +
+              `recording rebase-needed (attempt ${priorRebases + 1}/${MAX_REBASE_BEFORE_FAILURE}).`,
+            );
+            await sessionStore.createSession({
+              issueNumber: action.issueNumber,
+              pullRequestNumber: action.pullRequestNumber,
+              phase: "rebase-needed",
+              status: "completed",
+            });
+            // The PR was not merged — signal the deferral so the caller does
+            // not treat the issue as closed (no merge-grace, no "merged"
+            // dashboard broadcast). The planner schedules the rebase next.
+            return { mergeDeferred: true };
+          }
+          // Too many consecutive rebase cycles — give up and surface as a failure.
+          console.warn(
+            `[shipyard] PR #${action.pullRequestNumber}: base branch modified ${priorRebases} times ` +
+            `consecutively without converging — treating as a merge failure.`,
+          );
+        }
+        throw error;
+      }
 
       await sessionStore.createSession({
         issueNumber: action.issueNumber,

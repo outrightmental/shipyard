@@ -1629,3 +1629,114 @@ test("buildPlan without focus mode picks up issues regardless of 'focus' label",
     { type: "start-implementation", issueNumber: 2 },
   ]);
 });
+
+// ── rebase-needed nominal path ────────────────────────────────────────────────
+
+test("buildPlan schedules resolve-conflicts after a rebase-needed session", () => {
+  const snapshot: RepositorySnapshot = {
+    issues: [createIssue({ number: 10 })],
+    pullRequests: [
+      createPullRequest({
+        number: 20,
+        linkedIssueNumbers: [10],
+        closingIssueNumbers: [10],
+        checksStatus: "success",
+      }),
+    ],
+    agentSessions: [
+      createSession({
+        id: "rebase-1",
+        issueNumber: 10,
+        pullRequestNumber: 20,
+        phase: "rebase-needed",
+        updatedAt: "2024-01-02T00:00:00.000Z",
+      }),
+    ],
+  };
+
+  const plan = buildPlan(snapshot, 3);
+
+  assert.deepEqual(plan.actions, [
+    {
+      type: "resolve-conflicts",
+      issueNumber: 10,
+      pullRequestNumber: 20,
+      pullRequestHeadSha: "sha-20",
+    },
+  ]);
+});
+
+test("buildPlan schedules resolve-conflicts after rebase-needed even when checks are failing", () => {
+  const snapshot: RepositorySnapshot = {
+    issues: [createIssue({ number: 11 })],
+    pullRequests: [
+      createPullRequest({
+        number: 21,
+        linkedIssueNumbers: [11],
+        closingIssueNumbers: [11],
+        checksStatus: "failure",
+      }),
+    ],
+    agentSessions: [
+      createSession({
+        id: "rebase-2",
+        issueNumber: 11,
+        pullRequestNumber: 21,
+        phase: "rebase-needed",
+        updatedAt: "2024-01-02T00:00:00.000Z",
+      }),
+    ],
+  };
+
+  const plan = buildPlan(snapshot, 3);
+
+  assert.deepEqual(plan.actions, [
+    {
+      type: "resolve-conflicts",
+      issueNumber: 11,
+      pullRequestNumber: 21,
+      pullRequestHeadSha: "sha-21",
+    },
+  ]);
+});
+
+test("buildPlan resumes normal flow (self-review) after resolve-conflicts following a rebase-needed cycle", () => {
+  const snapshot: RepositorySnapshot = {
+    issues: [createIssue({ number: 12 })],
+    pullRequests: [
+      createPullRequest({
+        number: 22,
+        linkedIssueNumbers: [12],
+        closingIssueNumbers: [12],
+        checksStatus: "success",
+      }),
+    ],
+    agentSessions: [
+      createSession({
+        id: "rebase-3",
+        issueNumber: 12,
+        pullRequestNumber: 22,
+        phase: "rebase-needed",
+        updatedAt: "2024-01-02T00:00:00.000Z",
+      }),
+      createSession({
+        id: "resolve-3",
+        issueNumber: 12,
+        pullRequestNumber: 22,
+        phase: "resolve-conflicts",
+        updatedAt: "2024-01-03T00:00:00.000Z",
+      }),
+    ],
+  };
+
+  const plan = buildPlan(snapshot, 3);
+
+  assert.deepEqual(plan.actions, [
+    {
+      type: "self-review",
+      issueNumber: 12,
+      pullRequestNumber: 22,
+      pullRequestHeadSha: "sha-22",
+    },
+  ]);
+});

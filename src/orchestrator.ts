@@ -513,6 +513,18 @@ function planPullRequestAction(
     return undefined;
   }
 
+  // A nominal squash-merge refusal: GitHub reported the base branch has
+  // advanced since the PR was last updated. Schedule a resolve-conflicts to
+  // bring the branch up to date, bypassing the CI gate — the rebase is needed
+  // regardless of check state, and the base branch may already have fixed them.
+  if (latestCompletedSession?.phase === "rebase-needed") {
+    return withIssueNumber({
+      type: "resolve-conflicts",
+      pullRequestNumber: pullRequest.number,
+      pullRequestHeadSha: pullRequest.headSha,
+    });
+  }
+
   // A human approved this parked PR on the dashboard (#274): carry on with
   // the squash-merge the review label held back, through the same merge gate
   // as every other merge. The approval stands until the PR merges (#278): a

@@ -209,6 +209,12 @@ export class FleetStore implements DashboardSource {
     switch (push.t) {
       case 'events':
         this._apply(push.member, push.events);
+        // Real-time events prove the member is there; advance lastSeenAt so the
+        // offline notice clears on the first batch, not only on the next `seen` push.
+        if (push.events.length > 0) {
+          const latest = push.events.reduce((max, e) => e.timestamp > max ? e.timestamp : max, '');
+          if (latest) this._seen(push.member, latest);
+        }
         this._resum();
         return;
       case 'seen':

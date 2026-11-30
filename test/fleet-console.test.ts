@@ -636,6 +636,32 @@ test("a member the platform goes on hearing from stays online in a console that 
   assert.deepEqual(store.view.members.map((m) => m.id), ["m_a"]);
 });
 
+test("the offline card clears the instant the platform hears from the member again, by seen or by events", async (t) => {
+  // The member was last heard from 90 seconds ago: already past the offline threshold.
+  const readAt = Date.now();
+  const atlas = member("m_a", "atlas", ["acme/widgets"], { lastSeenAt: new Date(readAt - 90_000).toISOString() });
+
+  // ── via a `seen` push ──────────────────────────────────────────────────────
+  const { store: s1, socket: sock1 } = await startedStore(t, { members: [atlas], repos: [subscribed("acme/widgets", "m_a")] });
+  assert.deepEqual(s1.getState().notices.map((n) => n.id), ["member-offline:m_a"], "offline before the platform is heard from again");
+
+  sock1.push({ t: "seen", member: "m_a", at: new Date(readAt + 1_000).toISOString() });
+  assert.deepEqual(s1.getState().notices.map((n) => n.id), [], "seen push clears the offline card at once");
+  assert.equal(s1.getState().fleet?.[0]?.online, true);
+
+  // ── via an `events` push ───────────────────────────────────────────────────
+  const { store: s2, socket: sock2 } = await startedStore(t, { members: [atlas], repos: [subscribed("acme/widgets", "m_a")] });
+  assert.deepEqual(s2.getState().notices.map((n) => n.id), ["member-offline:m_a"]);
+
+  const eventAt = new Date(readAt + 1_000).toISOString();
+  sock2.push({ t: "events", member: "m_a", events: [
+    makeEvent("iteration-start", { engineIndex: 0, iterationNumber: 1, maxConcurrency: 2 }, eventAt),
+  ] });
+  assert.deepEqual(s2.getState().notices.map((n) => n.id), [], "events push also clears the offline card at once");
+  assert.equal(s2.getState().fleet?.[0]?.online, true);
+  assert.equal(s2.view.members[0]!.lastSeenAt, eventAt, "lastSeenAt advanced from the event timestamp");
+});
+
 test("what is heard of a member while the fleet is being read is kept for the reading, not lost under it", async (t) => {
   const readAt = Date.now();
   const atlas = member("m_a", "atlas", ["acme/widgets"], { lastSeenAt: new Date(readAt - 20_000).toISOString() });

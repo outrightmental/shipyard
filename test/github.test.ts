@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  BaseBranchModifiedError,
   buildDefaultSessionStorePath,
   buildLegacySessionStorePaths,
   COMMENT_MARKERS,
@@ -449,6 +450,49 @@ test("squashMergePullRequest surfaces protected-branch API failures clearly", as
     405,
   );
   assert.match(stderr.output(), /base branch policy prohibits the merge/);
+});
+
+test("squashMergePullRequest raises BaseBranchModifiedError for a stale base branch, not a branch-protection error", async (t) => {
+  captureStderr(t);
+  const fetchMock = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      if (String(url).endsWith("/pulls/160") && init?.method === undefined) {
+        return new Response(JSON.stringify({ node_id: "PR_node", draft: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(url).endsWith("/pulls/160/merge") && init?.method === "PUT") {
+        // GitHub's real refusal when the base branch advanced under the PR.
+        return new Response(
+          JSON.stringify({ message: "Base branch was modified. Review and try the merge again." }),
+          {
+            status: 405,
+            statusText: "Method Not Allowed",
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    },
+  );
+  t.after(() => fetchMock.mock.restore());
+
+  const client = new GitHubClient({ owner: "outrightmental", repo: "readtheroom", token: "token" });
+  let error: unknown;
+  try {
+    await client.squashMergePullRequest(160, "Subject", "Body");
+  } catch (caught) {
+    error = caught;
+  }
+  // The stale base is a nominal rebase-needed signal, so it must surface as a
+  // BaseBranchModifiedError and must NOT be folded into the branch-protection
+  // bucket (which would report it on the dashboard as an error).
+  assert.ok(error instanceof BaseBranchModifiedError);
+  assert.equal(error.pullRequestNumber, 160);
+  assert.doesNotMatch(error.message, /branch protection/);
 });
 
 test("runtime source no longer shells out to gh CLI operations", () => {

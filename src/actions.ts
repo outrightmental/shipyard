@@ -347,6 +347,13 @@ export interface ExecuteActionResult {
    * salvaged and pushed as an incomplete draft PR. The issue is not done.
    */
   incompleteImplementation?: boolean;
+  /**
+   * True when a `squash-merge` action returned without merging because GitHub
+   * refused the merge for a stale base branch (the nominal `rebase-needed`
+   * path). The PR was NOT merged, so callers must not treat its issues as
+   * closed — no merge-grace, no "merged" lifecycle broadcast.
+   */
+  mergeDeferred?: boolean;
 }
 
 export async function executeAction(
@@ -738,7 +745,10 @@ export async function executeAction(
               phase: "rebase-needed",
               status: "completed",
             });
-            return {};
+            // The PR was not merged — signal the deferral so the caller does
+            // not treat the issue as closed (no merge-grace, no "merged"
+            // dashboard broadcast). The planner schedules the rebase next.
+            return { mergeDeferred: true };
           }
           // Too many consecutive rebase cycles — give up and surface as a failure.
           console.warn(

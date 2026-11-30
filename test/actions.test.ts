@@ -7,6 +7,7 @@ import type {
   ActionGitHubClient,
   ActionSessionStore,
   ExecuteActionContext,
+  ExecuteActionResult,
 } from "../src/actions.js";
 import { BaseBranchModifiedError } from "../src/github.js";
 import type {
@@ -273,8 +274,8 @@ async function run(
   harness: Harness,
   action: OrchestratorAction,
   dryRun = false,
-): Promise<void> {
-  await executeAction(
+): Promise<ExecuteActionResult> {
+  return executeAction(
     harness.gitHubClient,
     harness.sessionStore,
     harness.claudeAgentClient,
@@ -1071,9 +1072,11 @@ test("executeAction does not throw and records no squash-merge session when Base
     agentSessions: [],
   });
 
-  // Should not throw.
-  await assert.doesNotReject(
-    run(harness, {
+  // Should not throw, and must signal that the merge was deferred so the
+  // caller does not treat the PR's issue as merged/closed (#40).
+  let result: ExecuteActionResult | undefined;
+  await assert.doesNotReject(async () => {
+    result = await run(harness, {
       type: "squash-merge",
       issueNumber: 21,
       pullRequestNumber: 51,
@@ -1081,8 +1084,9 @@ test("executeAction does not throw and records no squash-merge session when Base
       pullRequestHeadRefName: "branch-51",
       closingIssueNumbers: [21],
       pullRequestBody: "Old",
-    }),
-  );
+    });
+  });
+  assert.equal(result?.mergeDeferred, true);
   // No squash-merge session recorded — only the nominal rebase-needed one.
   assert.ok(harness.sessions.every((s) => s.phase !== "squash-merge"));
   assert.ok(harness.sessions.some((s) => s.phase === "rebase-needed"));

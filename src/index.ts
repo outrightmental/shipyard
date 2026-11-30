@@ -1250,6 +1250,7 @@ async function runEngine(
           repo: config.repo,
           issues: snapshot.issues,
           pullRequests: snapshot.pullRequests,
+          agentSessions: snapshot.agentSessions,
           ...(config.projectMode ? { projectMode: config.projectMode } : {}),
           checksTimeoutMs: config.checksTimeoutMs,
         };

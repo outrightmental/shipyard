@@ -1,14 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { executeAction } from "../src/actions.js";
+import { executeAction, MAX_REBASE_BEFORE_FAILURE } from "../src/actions.js";
 import type {
   ActionClaudeAgentClient,
   ActionGitHubClient,
   ActionSessionStore,
   ExecuteActionContext,
 } from "../src/actions.js";
+import { BaseBranchModifiedError } from "../src/github.js";
 import type {
+  AgentSession,
   AgentSessionPhase,
   AgentSessionResult,
   AgentSessionStatus,
@@ -102,6 +104,10 @@ function createHarness(input: {
     url?: string;
     kind?: string;
   }>;
+  /** If set, squashMergePullRequest throws this error instead of succeeding. */
+  squashMergeError?: Error;
+  /** Agent sessions available to the action context (for rebase-needed counting). */
+  agentSessions?: AgentSession[];
 }): Harness {
   const calls: string[] = [];
   const sessions: SessionInput[] = [];
@@ -131,6 +137,7 @@ function createHarness(input: {
     },
     async squashMergePullRequest(pullRequestNumber, subject, body): Promise<void> {
       calls.push(`squash-merge:${pullRequestNumber}:${subject}:${body}`);
+      if (input.squashMergeError) throw input.squashMergeError;
     },
     async markPullRequestReadyForReview(pullRequestNumber): Promise<void> {
       calls.push(`mark-ready:${pullRequestNumber}`);
@@ -257,6 +264,7 @@ function createHarness(input: {
       repo: "widgets",
       issues: input.issues ?? [],
       pullRequests: input.pullRequests ?? [],
+      agentSessions: input.agentSessions ?? [],
     },
   };
 }
@@ -997,4 +1005,119 @@ test("executeAction passes PR comments to resolveMergeConflicts", async () => {
 
   assert.equal(harness.capturedUserComments.length, 1);
   assert.deepEqual(harness.capturedUserComments[0], comments);
+});
+
+// ── BaseBranchModifiedError / rebase-needed nominal path ──────────────────────
+
+function makeRebaseNeededSession(pullRequestNumber: number, updatedAt = "2024-01-02T00:00:00.000Z"): AgentSession {
+  return {
+    id: `rebase-${pullRequestNumber}-${updatedAt}`,
+    issueNumber: undefined,
+    pullRequestNumber,
+    phase: "rebase-needed",
+    status: "completed",
+    createdAt: "2024-01-01T00:00:00.000Z",
+    updatedAt,
+  };
+}
+
+test("executeAction records a rebase-needed session when squash-merge throws BaseBranchModifiedError", async () => {
+  const pullRequest = createPullRequest({
+    number: 50,
+    linkedIssueNumbers: [20],
+    closingIssueNumbers: [20],
+    headRefName: "branch-50",
+  });
+  const harness = createHarness({
+    pullRequests: [pullRequest],
+    generatedDescription: "Final description",
+    squashMergeError: new BaseBranchModifiedError(50),
+    agentSessions: [],
+  });
+
+  await run(harness, {
+    type: "squash-merge",
+    issueNumber: 20,
+    pullRequestNumber: 50,
+    pullRequestTitle: "Add feature",
+    pullRequestHeadRefName: "branch-50",
+    closingIssueNumbers: [20],
+    pullRequestBody: "Old body",
+  });
+
+  // The squash-merge was attempted; the nominal rebase-needed outcome was recorded.
+  assert.ok(harness.calls.includes("squash-merge:50:Add feature:Final description\n\nCloses #20"));
+  assert.deepEqual(harness.sessions, [
+    {
+      issueNumber: 20,
+      pullRequestNumber: 50,
+      phase: "rebase-needed",
+      status: "completed",
+    },
+  ]);
+});
+
+test("executeAction does not throw and records no squash-merge session when BaseBranchModifiedError is the first occurrence", async () => {
+  const pullRequest = createPullRequest({
+    number: 51,
+    linkedIssueNumbers: [21],
+    closingIssueNumbers: [21],
+    headRefName: "branch-51",
+  });
+  const harness = createHarness({
+    pullRequests: [pullRequest],
+    generatedDescription: "Polished",
+    squashMergeError: new BaseBranchModifiedError(51),
+    agentSessions: [],
+  });
+
+  // Should not throw.
+  await assert.doesNotReject(
+    run(harness, {
+      type: "squash-merge",
+      issueNumber: 21,
+      pullRequestNumber: 51,
+      pullRequestTitle: "Fix thing",
+      pullRequestHeadRefName: "branch-51",
+      closingIssueNumbers: [21],
+      pullRequestBody: "Old",
+    }),
+  );
+  // No squash-merge session recorded — only the nominal rebase-needed one.
+  assert.ok(harness.sessions.every((s) => s.phase !== "squash-merge"));
+  assert.ok(harness.sessions.some((s) => s.phase === "rebase-needed"));
+});
+
+test("executeAction rethrows BaseBranchModifiedError after MAX_REBASE_BEFORE_FAILURE attempts", async () => {
+  const pullRequest = createPullRequest({
+    number: 52,
+    linkedIssueNumbers: [22],
+    closingIssueNumbers: [22],
+    headRefName: "branch-52",
+  });
+  const priorRebases = Array.from({ length: MAX_REBASE_BEFORE_FAILURE }, (_, i) =>
+    makeRebaseNeededSession(52, `2024-01-0${i + 1}T00:00:00.000Z`),
+  );
+  const harness = createHarness({
+    pullRequests: [pullRequest],
+    generatedDescription: "Polished",
+    squashMergeError: new BaseBranchModifiedError(52),
+    agentSessions: priorRebases,
+  });
+
+  // Should throw after too many rebase cycles.
+  await assert.rejects(
+    run(harness, {
+      type: "squash-merge",
+      issueNumber: 22,
+      pullRequestNumber: 52,
+      pullRequestTitle: "Fix loop",
+      pullRequestHeadRefName: "branch-52",
+      closingIssueNumbers: [22],
+      pullRequestBody: "Old",
+    }),
+    (err) => err instanceof BaseBranchModifiedError,
+  );
+  // No new session recorded — the error propagates as a failure.
+  assert.deepEqual(harness.sessions, []);
 });

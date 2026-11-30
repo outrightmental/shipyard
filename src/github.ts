@@ -136,10 +136,38 @@ interface ProjectMeta {
   statusOptions: Array<{ id: string; name: string }>;
 }
 
+/**
+ * Thrown by {@link GitHubClient.squashMergePullRequest} when GitHub refuses the
+ * merge because the base branch has advanced since the PR was last updated —
+ * "Base branch was modified. Review and try the merge again." This is a nominal
+ * lifecycle event (the PR simply needs a rebase), not a branch-protection error.
+ */
+export class BaseBranchModifiedError extends Error {
+  readonly pullRequestNumber: number;
+  constructor(pullRequestNumber: number, cause?: unknown) {
+    super(
+      `PR #${pullRequestNumber}: base branch was modified — the pull request needs to be rebased before merging`,
+      cause instanceof Error ? { cause } : undefined,
+    );
+    this.name = "BaseBranchModifiedError";
+    this.pullRequestNumber = pullRequestNumber;
+  }
+}
+
+/** True when `error` is GitHub's "Base branch was modified" merge refusal. */
+function isBaseBranchModifiedError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /base branch was modified/i.test(error.message);
+}
+
 function isBranchProtectionMergeError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
   }
+  // "Base branch was modified" is a nominal rebase-needed signal, not a
+  // branch-protection error; it is recognised separately above and must
+  // not fall into this bucket.
+  if (isBaseBranchModifiedError(error)) return false;
   const statusCode = (error as Error & { statusCode?: number }).statusCode;
   return (
     statusCode === 403 ||
@@ -1090,6 +1118,9 @@ export class GitHubClient {
         },
       );
     } catch (error) {
+      if (isBaseBranchModifiedError(error)) {
+        throw new BaseBranchModifiedError(pullRequestNumber, error);
+      }
       if (isBranchProtectionMergeError(error)) {
         const wrappedError = new Error(
           `GitHub API could not squash-merge PR #${pullRequestNumber}; branch protection may be blocking the merge and the API merge endpoint does not support an administrator-bypass retry.`,

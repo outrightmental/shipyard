@@ -1,5 +1,5 @@
 import { issueColor, NEUTRAL_COLOR, workColor } from '../shared/issue-colors.js';
-import type { DashboardState, CylinderState, BroadcastEventData, EventLine, LifecyclePair, IssueCard, PRCard, WorkHold, AccountUsage, ClockTimeRef, ApprovalPress, PullRequestApprovalState, PullRequestApprovalStatus, ActionFailure, DiskSpace } from './types.js';
+import type { DashboardState, CylinderState, BroadcastEventData, EventLine, LifecyclePair, IssueCard, PRCard, WorkHold, AccountUsage, UsageWindowReading, ClockTimeRef, ApprovalPress, PullRequestApprovalState, PullRequestApprovalStatus, ActionFailure, DiskSpace } from './types.js';
 import { formatBytes, formatClockTime, formatDuration, localizeClockTimes } from '../shared/format.js';
 import { freezePillActivity, pillsDark } from '../shared/pill-activity.js';
 import { approvalStatusExpired, approveKey, approveRequestMessage, isApprovalOutcome, type ApproveTarget } from '../shared/pill-approval.js';
@@ -715,6 +715,19 @@ function finiteOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+/** Every window a reading carried, or null when it carried none that can be read. */
+function usageWindowsOf(value: unknown): Record<string, UsageWindowReading> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const windows: Record<string, UsageWindowReading> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const usedPercent = finiteOrNull((entry as Record<string, unknown>)['usedPercent']);
+    if (usedPercent === null) continue;
+    windows[key] = { usedPercent, resetsAtMs: finiteOrNull((entry as Record<string, unknown>)['resetsAtMs']) };
+  }
+  return Object.keys(windows).length > 0 ? windows : null;
+}
+
 /** A fresh usage reading replaces the last one. Arrives every minute, so it
  *  only moves the header gauge — it would just be noise in the event log. */
 function applyUsageUpdate(state: DashboardState, data: Record<string, unknown>): DashboardState {
@@ -728,12 +741,15 @@ function applyUsageUpdate(state: DashboardState, data: Record<string, unknown>):
   // A failed read may carry the last good numbers, so the gauge holds them.
   const heldFromMs = status === 'unavailable' && usedPercent !== null ? finiteOrNull(data['heldFromMs']) : null;
   const hasNumbers = status === 'ok' || heldFromMs !== null;
+  // Only a live reading says what every window stands at.
+  const windows = status === 'ok' ? usageWindowsOf(data['windows']) : null;
   const usage: AccountUsage = {
     status,
     window: hasNumbers ? window : null,
     usedPercent: hasNumbers ? usedPercent : null,
     resetsAtMs: hasNumbers ? finiteOrNull(data['resetsAtMs']) : null,
     fetchedAtMs: finiteOrNull(data['fetchedAtMs']) ?? Date.now(),
+    ...(windows !== null ? { windows } : {}),
     // A reason can name a time ("the Claude CLI login expired at …"), rendered
     // in the server's zone; the gauge's tooltip shows it in the viewer's.
     reason: localizeClockTimes(typeof data['reason'] === 'string' ? data['reason'] : '', clockTimesOf(data)),

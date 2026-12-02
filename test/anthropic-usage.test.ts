@@ -8,7 +8,9 @@ import {
   describeUsageChange,
   fetchAnthropicUsage,
   formatUsageLine,
+  MAX_USAGE_WINDOWS,
   parseUsageResponse,
+  parseUsageWindows,
   readClaudeLoginToken,
   type ClaudeCredentialsReader,
   type UsageReading,
@@ -173,6 +175,122 @@ test("parseUsageResponse returns null without a usable 5-hour or weekly window",
   assert.equal(parseUsageResponse({ five_hour: { utilization: Number.NaN } }), null);
 });
 
+// ── parseUsageWindows ────────────────────────────────────────────────────────
+
+test("parseUsageWindows keeps both windows while the gauge still names the most used one", () => {
+  const body = {
+    five_hour: { utilization: 30, resets_at: RESETS_AT },
+    seven_day: { utilization: 85.5, resets_at: WEEKLY_RESETS_AT },
+  };
+  assert.deepEqual(parseUsageWindows(body), {
+    five_hour: { usedPercent: 30, resetsAtMs: Date.parse(RESETS_AT) },
+    seven_day: { usedPercent: 85.5, resetsAtMs: Date.parse(WEEKLY_RESETS_AT) },
+  });
+  assert.deepEqual(parseUsageResponse(body), {
+    window: "seven_day",
+    usedPercent: 85.5,
+    resetsAtMs: Date.parse(WEEKLY_RESETS_AT),
+  });
+});
+
+test("parseUsageWindows leaves out a window answered null", () => {
+  assert.deepEqual(parseUsageWindows(WEEKLY_ONLY_BODY), {
+    seven_day: { usedPercent: 7, resetsAtMs: Date.parse(WEEKLY_RESETS_AT) },
+  });
+  assert.deepEqual(parseUsageWindows({ five_hour: null, seven_day: null }), {});
+});
+
+test("parseUsageWindows keeps a window under a name the gauge does not know", () => {
+  const body = {
+    ...WEEKLY_ONLY_BODY,
+    seven_day_opus: { utilization: 61.2, resets_at: WEEKLY_RESETS_AT },
+    seven_day_sonnet: { utilization: 3, resets_at: null },
+    extra_usage: { is_enabled: true, monthly_limit: 5000, used_credits: 1250, utilization: 25 },
+  };
+  const windows = parseUsageWindows(body);
+  assert.deepEqual(windows, {
+    seven_day: { usedPercent: 7, resetsAtMs: Date.parse(WEEKLY_RESETS_AT) },
+    extra_usage: { usedPercent: 25, resetsAtMs: null },
+    seven_day_opus: { usedPercent: 61.2, resetsAtMs: Date.parse(WEEKLY_RESETS_AT) },
+    seven_day_sonnet: { usedPercent: 3, resetsAtMs: null },
+  });
+  assert.deepEqual(
+    Object.keys(windows),
+    ["seven_day", "extra_usage", "seven_day_opus", "seven_day_sonnet"],
+    "the gauge's windows first, then the rest by name",
+  );
+  // The gauge reads its two windows and no other, however full another is.
+  assert.equal(parseUsageResponse(body)?.window, "seven_day");
+  assert.equal(parseUsageResponse(body)?.usedPercent, 7);
+});
+
+test("parseUsageWindows clamps to 0–100 and reads nothing from junk", () => {
+  assert.deepEqual(parseUsageWindows(null), {});
+  assert.deepEqual(parseUsageWindows("nope"), {});
+  assert.deepEqual(parseUsageWindows(42), {});
+  assert.deepEqual(parseUsageWindows([{ utilization: 5, resets_at: null }]), {}, "a list is not a response");
+  assert.deepEqual(parseUsageWindows({}), {});
+  assert.deepEqual(
+    parseUsageWindows({
+      five_hour: { utilization: 112.5, resets_at: RESETS_AT },
+      seven_day: { utilization: -3, resets_at: null },
+      a_string: "37",
+      a_number: 37,
+      a_list: [1, 2, 3],
+      text_percent: { utilization: "37", resets_at: RESETS_AT },
+      not_a_number: { utilization: Number.NaN, resets_at: RESETS_AT },
+      endless: { utilization: Number.POSITIVE_INFINITY, resets_at: RESETS_AT },
+      bad_reset: { utilization: 5, resets_at: "not a date" },
+      numeric_reset: { utilization: 5, resets_at: 123 },
+      limits: [{ kind: "weekly_all", percent: 7, utilization: 7 }],
+      "Not A Plain Name": { utilization: 5, resets_at: null },
+      "held-@-in-it": { utilization: 5, resets_at: null },
+      "": { utilization: 5, resets_at: null },
+      ["x".repeat(33)]: { utilization: 5, resets_at: null },
+    }),
+    {
+      five_hour: { usedPercent: 100, resetsAtMs: Date.parse(RESETS_AT) },
+      seven_day: { usedPercent: 0, resetsAtMs: null },
+    },
+  );
+});
+
+test("parseUsageWindows does not read past a response that claims more windows than any account has", () => {
+  const body: Record<string, unknown> = { seven_day: { utilization: 7, resets_at: null } };
+  for (let n = 0; n < 40; n++) body[`w${String(n).padStart(2, "0")}`] = { utilization: n, resets_at: null };
+  const windows = parseUsageWindows(body);
+  assert.equal(Object.keys(windows).length, MAX_USAGE_WINDOWS);
+  assert.ok("seven_day" in windows, "the gauge's own window is never the one dropped");
+});
+
+test("fetchAnthropicUsage carries every window while the reading still names the most used one", async () => {
+  const { fetchImpl } = fakeFetch(() => jsonResponse({
+    five_hour: null,
+    seven_day: { utilization: 41, resets_at: WEEKLY_RESETS_AT },
+    seven_day_opus: { utilization: 88, resets_at: WEEKLY_RESETS_AT },
+    extra_usage: { is_enabled: false, utilization: null },
+  }));
+  const reading = await fetchAnthropicUsage(TOKEN, { fetchImpl, clock: () => NOW });
+  assert.equal(reading.status, "ok");
+  assert.equal(reading.window, "seven_day", "the gauge's window is unchanged by a fuller window it does not know");
+  assert.equal(reading.usedPercent, 41);
+  assert.equal(reading.resetsAtMs, Date.parse(WEEKLY_RESETS_AT));
+  assert.deepEqual(reading.windows, {
+    seven_day: { usedPercent: 41, resetsAtMs: Date.parse(WEEKLY_RESETS_AT) },
+    seven_day_opus: { usedPercent: 88, resetsAtMs: Date.parse(WEEKLY_RESETS_AT) },
+  });
+  assert.equal(formatUsageLine(reading), formatUsageLine({ ...reading, windows: {} }), "the log line reads none of it");
+});
+
+test("a reading with no numbers carries no windows", async () => {
+  const none = fakeFetch(() => jsonResponse({ seven_day_opus: { utilization: 88, resets_at: null } }));
+  const noGaugeWindow = await fetchAnthropicUsage(TOKEN, { fetchImpl: none.fetchImpl, clock: () => NOW });
+  assert.equal(noGaugeWindow.status, "unavailable", "a window the gauge does not know is not a reading by itself");
+  assert.ok(!("windows" in noGaugeWindow));
+  const failed = fakeFetch(() => jsonResponse({}, 529));
+  assert.ok(!("windows" in await fetchAnthropicUsage(TOKEN, { fetchImpl: failed.fetchImpl, clock: () => NOW })));
+});
+
 // ── fetchAnthropicUsage ──────────────────────────────────────────────────────
 
 test("fetchAnthropicUsage GETs the usage endpoint with the OAuth token and beta header", async () => {
@@ -194,6 +312,10 @@ test("fetchAnthropicUsage GETs the usage endpoint with the OAuth token and beta 
     usedPercent: 37,
     resetsAtMs: Date.parse(RESETS_AT),
     fetchedAtMs: NOW,
+    windows: {
+      five_hour: { usedPercent: 37, resetsAtMs: Date.parse(RESETS_AT) },
+      seven_day: { usedPercent: 12, resetsAtMs: null },
+    },
     reason: "",
   });
 });
@@ -206,6 +328,7 @@ test("fetchAnthropicUsage reads an account that has only a weekly window", async
     usedPercent: 7,
     resetsAtMs: Date.parse(WEEKLY_RESETS_AT),
     fetchedAtMs: NOW,
+    windows: { seven_day: { usedPercent: 7, resetsAtMs: Date.parse(WEEKLY_RESETS_AT) } },
     reason: "",
   });
 });
@@ -425,6 +548,10 @@ test("AnthropicUsageMonitor reads at once, then on every interval, until stopped
     usedPercent: 37,
     resetsAtMs: Date.parse(RESETS_AT),
     fetchedAtMs: NOW,
+    windows: {
+      five_hour: { usedPercent: 37, resetsAtMs: Date.parse(RESETS_AT) },
+      seven_day: { usedPercent: 12, resetsAtMs: null },
+    },
     reason: "",
   });
 
@@ -523,8 +650,14 @@ test("AnthropicUsageMonitor holds the last good numbers through failed reads, so
     usedPercent: 18,
     resetsAtMs,
     fetchedAtMs: NOW + 180_000,
+    windows: { five_hour: { usedPercent: 18, resetsAtMs } },
     reason: "",
   });
+  assert.deepEqual(
+    events.map((e) => "windows" in e.data),
+    [true, false, false, true],
+    "a held reading carries no windows: its numbers are not a response's",
+  );
   assert.deepEqual(events.map((e) => e.data["usedPercent"]), [15, 15, 15, 18], "the Dashboard never loses the number");
 });
 

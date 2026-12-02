@@ -61,6 +61,14 @@ export const CLAUDE_LOGIN_LABEL = "the Claude CLI login";
  */
 export type UsageStatus = "ok" | "unconfigured" | "unavailable";
 
+/** One window of a reading: how much of it is used, and when it resets. */
+export interface UsageWindowReading {
+  /** Percent (0–100) of the window consumed. */
+  usedPercent: number;
+  /** Epoch millis the window resets; null while none is open. */
+  resetsAtMs: number | null;
+}
+
 /** One reading, exactly as it is sent to the Dashboard. Never holds the token. */
 export interface UsageReading {
   status: UsageStatus;
@@ -73,6 +81,15 @@ export interface UsageReading {
   resetsAtMs: number | null;
   /** Epoch millis this reading was taken. */
   fetchedAtMs: number;
+  /**
+   * Every window the response carried, by its key in the response: the two the
+   * gauge knows and any other the account reports (see `parseUsageWindows`).
+   * Only on an "ok" reading. `window`, `usedPercent` and `resetsAtMs` above
+   * are still the most used of the gauge's two; this is the whole of what was
+   * read, for whoever counts the account's quota over time. A held reading
+   * carries none: its numbers are the last good reading's, not a response's.
+   */
+  windows?: Record<string, UsageWindowReading>;
   /** Why this reading has no fresh numbers, for the gauge's tooltip; empty when status is "ok". */
   reason: string;
   /**
@@ -92,15 +109,19 @@ export interface UsageReading {
 /**
  * One window of a usage response, e.g. `{ "utilization": 37.0, "resets_at":
  * "2026-…+00:00" }`. `utilization` is already a percentage. `resets_at` is null
- * while no window is open. Null when the window is absent or malformed.
+ * while no window is open. Null when the window is absent or malformed. With
+ * `resetOptional`, a window that names no `resets_at` at all is read as one
+ * whose reset is not known; one that names it badly is still malformed.
  */
-function parseUsageWindow(value: unknown): { usedPercent: number; resetsAtMs: number | null } | null {
+function parseUsageWindow(value: unknown, resetOptional = false): UsageWindowReading | null {
   if (typeof value !== "object" || value === null) return null;
   const utilization = (value as Record<string, unknown>)["utilization"];
   if (typeof utilization !== "number" || !Number.isFinite(utilization)) return null;
   const resetsAt = (value as Record<string, unknown>)["resets_at"];
   const resetsAtMs =
-    resetsAt === null ? null : typeof resetsAt === "string" ? Date.parse(resetsAt) : Number.NaN;
+    resetsAt === null || (resetOptional && resetsAt === undefined)
+      ? null
+      : typeof resetsAt === "string" ? Date.parse(resetsAt) : Number.NaN;
   if (resetsAtMs !== null && !Number.isFinite(resetsAtMs)) return null;
   return {
     usedPercent: Math.min(100, Math.max(0, utilization)),
@@ -130,6 +151,40 @@ export function parseUsageResponse(
     }
   }
   return shown;
+}
+
+/** A window's key as it is kept: Anthropic's own, when it is a plain lower-case name. */
+const USAGE_WINDOW_KEY = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/** No account reports this many windows; a response that seems to is not read past it. */
+export const MAX_USAGE_WINDOWS = 16;
+
+/**
+ * Every window a usage response carries: each top-level key whose value has a
+ * numeric `utilization`, by that key. The gauge shows one window
+ * (`parseUsageResponse`); this keeps them all, the 5-hour and the weekly one
+ * and whatever else an account reports under a name of its own (a weekly
+ * window for one model, say), with nothing assumed about which names exist. A
+ * window answered null, a value that is no window, and a key that is not a
+ * plain name are left out. A window that names no reset is kept, its reset
+ * unknown: the gauge needs one to show, a count of what is used does not. The
+ * gauge's two come first, then the rest by name.
+ */
+export function parseUsageWindows(body: unknown): Record<string, UsageWindowReading> {
+  const windows: Record<string, UsageWindowReading> = {};
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return windows;
+  const known: readonly string[] = USAGE_WINDOWS;
+  const keys = [
+    ...known.filter((key) => Object.hasOwn(body, key)),
+    ...Object.keys(body).filter((key) => !known.includes(key)).sort(),
+  ];
+  for (const key of keys) {
+    if (Object.keys(windows).length >= MAX_USAGE_WINDOWS) break;
+    if (!USAGE_WINDOW_KEY.test(key)) continue;
+    const parsed = parseUsageWindow((body as Record<string, unknown>)[key], true);
+    if (parsed !== null) windows[key] = parsed;
+  }
+  return windows;
 }
 
 /**
@@ -217,7 +272,7 @@ export async function fetchAnthropicUsage(
 
   const parsed = parseUsageResponse(body);
   if (parsed === null) return unavailable("the account reports no 5-hour or weekly usage window");
-  return { status: "ok", ...parsed, fetchedAtMs: clock(), reason: "" };
+  return { status: "ok", ...parsed, fetchedAtMs: clock(), windows: parseUsageWindows(body), reason: "" };
 }
 
 /** Reads the Claude CLI's stored credentials blob; see `readClaudeCredentials`. */

@@ -75,6 +75,8 @@ export function testPlatform(options: { release?: string | null } = {}): TestPla
       release: options.release === undefined ? "0123456789abcdef0123456789abcdef01234567" : options.release,
       publicUrl: "https://shipyard.test",
       publicWs: "wss://ws.shipyard.test",
+      // As a function given nowhere to tell Signal: a test that tells it sets one.
+      signalTellUrl: null,
     },
     async verifyOperator(token): Promise<Operator> {
       if (token !== OPERATOR_TOKEN) throw new PlatformError(401, "JWT_SIGNATURE", "bad token signature");

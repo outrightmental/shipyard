@@ -36,6 +36,7 @@ import { operatorFromClaims } from "./jwt.js";
 import { PlatformError, refuse, type Operator, type Platform } from "./platform.js";
 import { cachedEvents, forgetMember, isWireEvent, MAX_EVENTS_PER_POST, relayEvents, resetMemberProcess } from "./relay.js";
 import { deleteRepo, putRepo } from "./repos.js";
+import { forgetTold, tellSignalQuota } from "./signal.js";
 import { refreshUnassigned } from "./tick.js";
 import { memberOnline } from "../shared/protocol.js";
 import type { WireEvent } from "../shared/replay-cache.js";
@@ -165,6 +166,7 @@ async function consoleRoute(p: Platform, request: HttpRequest, path: string): Pr
     // Told before its sockets are forgotten, so a member that is listening stops at once.
     await pushToMember(p, memberId, { t: "retired" });
     await forgetMember(p, memberId);
+    await forgetTold(p, memberId);
     await pushToConsoles(p, { t: "changed" });
     return ok({ released });
   }
@@ -280,6 +282,10 @@ async function fleetRoute(p: Platform, request: HttpRequest, path: string): Prom
       return mine.has(String(event.data["repo"] ?? ""));
     });
     await relayEvents(p, member.id, events);
+    // The member's reading of its Claude account's quota, when this post carries
+    // a live one, is passed on to Signal. It waits three seconds at most and
+    // cannot fail: the post is answered whatever Signal does (signal.ts).
+    await tellSignalQuota(p, member, events);
     return { status: 200, body: ack(p, member) };
   }
 

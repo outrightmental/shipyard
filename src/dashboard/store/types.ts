@@ -73,6 +73,14 @@ export interface DiskSpace {
  */
 export type UsageWindow = 'five_hour' | 'seven_day';
 
+/** One window of a reading (mirrors `UsageWindowReading` in src/anthropic-usage.ts). */
+export interface UsageWindowReading {
+  /** Percent (0–100) of the window consumed. */
+  usedPercent: number;
+  /** Epoch millis the window resets; null while none is open. */
+  resetsAtMs: number | null;
+}
+
 /**
  * The latest reading of the Claude account's usage — of whichever window is
  * nearest its limit — for the usage gauge (mirrors `UsageReading` in
@@ -91,6 +99,10 @@ export interface AccountUsage {
   resetsAtMs: number | null;
   /** Epoch millis the reading was taken. */
   fetchedAtMs: number;
+  /** Every window the reading carried, by its key in Anthropic's response; only
+   *  on an "ok" reading from a member that reads them all. The gauge does not
+   *  draw from it: `window` and `usedPercent` are still what it shows. */
+  windows?: Record<string, UsageWindowReading>;
   /** Why there are no fresh numbers; empty when status is "ok". */
   reason: string;
   /** Set only on an "unavailable" reading that still carries the last good

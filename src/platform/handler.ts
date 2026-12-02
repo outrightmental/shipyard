@@ -94,6 +94,8 @@ function awsPlatform(): Platform {
       release: commitOf(process.env["SHIPYARD_RELEASE_SHA"] ?? null),
       publicUrl: required("SHIPYARD_PUBLIC_URL"),
       publicWs: required("SHIPYARD_PUBLIC_WS"),
+      // Not required: a function with nowhere to tell Signal tells it nothing.
+      signalTellUrl: process.env["SIGNAL_TELL_URL"]?.trim() || null,
     },
     verifyOperator: createJwtVerifier({
       issuer: required("SHIPYARD_COGNITO_ISSUER"),

@@ -740,6 +740,31 @@ test("reducer: usage-update stores the latest reading without logging it", () =>
   assert.equal(s.eventCount, 0);
 });
 
+test("reducer: usage-update keeps every window a live reading carries, and none a held one does", () => {
+  const windows = {
+    seven_day: { usedPercent: 41, resetsAtMs: 1_800_000_000_000 },
+    seven_day_opus: { usedPercent: 88, resetsAtMs: null },
+  };
+  const ok = dashboardReducer(initialState(), makeEvent("usage-update", {
+    status: "ok", window: "seven_day", usedPercent: 41, resetsAtMs: 1_800_000_000_000, fetchedAtMs: 1_799_999_000_000, reason: "",
+    windows: { ...windows, junk: "nope", no_number: { usedPercent: "88" } },
+  }));
+  assert.deepEqual(ok.usage?.windows, windows);
+  assert.equal(ok.usage?.window, "seven_day", "the gauge's window is the reading's, not the fullest of them");
+  assert.equal(ok.usage?.usedPercent, 41);
+
+  const older = dashboardReducer(initialState(), makeEvent("usage-update", {
+    status: "ok", window: "seven_day", usedPercent: 41, resetsAtMs: null, fetchedAtMs: 1_799_999_000_000, reason: "",
+  }));
+  assert.ok(!("windows" in older.usage!), "a member that reads one window says nothing of the others");
+
+  const held = dashboardReducer(initialState(), makeEvent("usage-update", {
+    status: "unavailable", window: "seven_day", usedPercent: 41, resetsAtMs: null, fetchedAtMs: 1_799_999_000_000,
+    reason: "Anthropic is overloaded (HTTP 529)", heldFromMs: 1_799_998_000_000, windows,
+  }));
+  assert.ok(!("windows" in held.usage!));
+});
+
 test("reducer: usage-update keeps the gauge's unconfigured and unavailable states", () => {
   let s = dashboardReducer(initialState(), makeEvent("usage-update", {
     status: "unconfigured",

@@ -53,7 +53,10 @@ data "aws_iam_policy_document" "platform" {
   }
 
   # The GitHub App's credentials: written once, when the operator connects
-  # GitHub in the console, and read to sign the app's requests.
+  # GitHub in the console, and read to sign the app's requests. The token
+  # Signal made for Shipyard is read here too (signal-tell-token, written by
+  # the operator as a SecureString under the account's default SSM key, as the
+  # App's credentials are): this statement already covers it, by the prefix.
   statement {
     sid       = "Secrets"
     actions   = ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"]
@@ -96,7 +99,11 @@ resource "aws_lambda_function" "platform" {
       SHIPYARD_PUBLIC_URL        = "https://${var.console_host}"
       SHIPYARD_PUBLIC_WS         = "wss://${var.ws_host}"
       SHIPYARD_RELEASE_SHA       = var.release_sha
-      NODE_OPTIONS               = "--enable-source-maps"
+      # Where Signal is told the fleet's Claude quota readings (src/platform/signal.ts).
+      # With no token in SSM under signal-tell-token, the function sends nothing,
+      # and asks SSM for one once in five minutes.
+      SIGNAL_TELL_URL = var.signal_tell_url
+      NODE_OPTIONS    = "--enable-source-maps"
     }
   }
 

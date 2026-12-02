@@ -83,6 +83,55 @@ test("a line of status names the one thing a piece of work is waiting on, and th
   }
 });
 
+test("a merge waiting on a rebase because its base moved on (#40) reads as progress, never as an error", () => {
+  const behind = (overrides: Partial<LifecyclePair> = {}, pr: Record<string, unknown> = {}) =>
+    prPair(1, 10, { prPhase: "review", needsRebase: true, ...overrides }, { draft: false, ...pr });
+
+  const work = only(behind());
+  assert.deepEqual(
+    { text: work.status.text, tone: work.status.tone, signal: work.status.signal },
+    { text: "base branch moved on — an engine rebases it, then merges", tone: "progress", signal: null },
+    "neutral, and said a little brighter, like checks running",
+  );
+  assert.equal(briefStatus(work.status), "needs a rebase");
+  assert.equal(work.activity, null, "not waiting on a reviewer: an engine is coming for it");
+  assert.equal(work.level, "queued", "Shipyard works it next");
+  assert.equal(workGlyph(work), null, "no failing cross, and no eye");
+
+  // It is rebased next whatever its checks say, so they do not turn it red.
+  for (const checksStatus of ["failure", "pending"]) {
+    const w = only(behind({}, { checksStatus }));
+    assert.equal(w.status.signal, null, `checks ${checksStatus}`);
+    assert.notEqual(workGlyph(w), "failing", `checks ${checksStatus}`);
+    assert.equal(w.level, "queued", `checks ${checksStatus}`);
+  }
+
+  // Ranked with a ready PR: near to moving.
+  assert.ok(compareWork(work, only(prPair(2, 20))) < 0, "ahead of a draft waiting its turn");
+
+  // An engine on it says what the engine is doing; shut down, it is dark like the rest.
+  const dark = only(behind(), { shutdownRequested: true });
+  assert.equal(dark.status.text, "shut down");
+  assert.equal(dark.status.signal, null);
+});
+
+test("a merge that stays behind its base after its rebases kick out to failure (#40) is an error again", () => {
+  const failure: ActionFailure = {
+    key: "o/a#pr-10", repo: "o/a", actionType: "squash-merge", issueNumber: null, prNumber: 10,
+    issueTitle: null, prTitle: "PR 10", error: "PR #10 is still behind its base branch after 3 rebases; the merge does not converge.",
+    atMs: NOW - MINUTE, engineIndex: 0,
+  };
+  const [work] = workViews(stateWith(
+    [prPair(1, 10, { repo: "o/a", prPhase: "review", needsRebase: true }, { draft: false })],
+    "o/a",
+    { failures: new Map([[failure.key, failure]]) },
+  ), NOW);
+  assert.ok(work);
+  assert.equal(work.status.text, "merging failed — Shipyard retries it");
+  assert.equal(work.status.signal, "error");
+  assert.equal(workGlyph(work), "failing");
+});
+
 test("an approval's line carries its own signal: asked for is a review, refused an error, recorded an approval — until it merges", () => {
   const parked = prPair(1, 10, { prPhase: "review", approval: "awaiting-approval", repo: "o/a" }, { draft: false });
   const press = { repo: "o/a", pullRequestNumber: 10, atMs: NOW - 5, sent: true };

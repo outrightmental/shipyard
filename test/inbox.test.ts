@@ -171,6 +171,29 @@ test("disk: a card while the disk is too full to start new work, gone once there
 
 // ── failures ─────────────────────────────────────────────────────────────────
 
+test("a merge deferred for a rebase because its base moved on (#40) puts no card in the inbox", () => {
+  let state = stateWith([ready(1, 10, { needsRebase: true })]);
+  state = dashboardReducer(state, event("action-start", {
+    actionIndex: 1, totalActions: 3, repo: "o/a", description: "d", type: "squash-merge",
+    issueNumber: 1, pullRequestNumber: 10, pullRequestTitle: "PR 10",
+  }));
+  state = dashboardReducer(state, event("action-complete", { actionIndex: 1, totalActions: 3, repo: "o/a", mergeDeferred: true }));
+  state = dashboardReducer(state, event("engine-idle", { engineIndex: 0, nextCycleAtMs: NOW + MINUTE }));
+
+  assert.deepEqual(buildInbox(inputFor(state)), [], "no 'Failed merging' alarm: it is rebased next");
+});
+
+test("a merge whose rebases do not converge (#40) is a 'Failed merging' alarm", () => {
+  const state = withFailure(
+    stateWith([ready(1, 10, { needsRebase: true })]),
+    { type: "squash-merge", pullRequestNumber: 10, error: "PR #10 is still behind its base branch after 3 rebases; the merge does not converge." },
+  );
+  const [card] = buildInbox(inputFor(state));
+  assert.equal(card?.source, "failure");
+  assert.equal(card?.eyebrow, "Failed merging");
+  assert.equal(card?.accent, "alarm");
+});
+
 test("failure: the store keeps a failed action, which the engine itself forgets at once", () => {
   const state = withFailure(stateWith([ready(1, 10)]), { type: "self-review", pullRequestNumber: 10 }, 65_000, 2);
 

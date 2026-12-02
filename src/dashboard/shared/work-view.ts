@@ -90,8 +90,9 @@ export type StatusTone = 'plain' | 'progress' | 'approved' | 'problem';
  *   for the person's own act: the Approve button, and the point travelling
  *   back along a tether.
  *
- * Everything else — merged, out of the queue, checks running, waiting its
- * turn, shut down — is neutral. A line has at most one signal,
+ * Everything else — merged, out of the queue, checks running, a merge waiting
+ * on a rebase because its base branch moved on (#40), waiting its turn, shut
+ * down — is neutral. A line has at most one signal,
  * which colors its status and the mark at its end alike. The next state to
  * earn a color of its own takes blue, not one of these.
  */
@@ -223,6 +224,15 @@ export function workStatus(params: {
     return { text: dark ? 'shut down' : 'waiting for an engine', tone: 'plain', signal: null, routine: true };
   }
 
+  // GitHub refused the merge because the base branch moved on (#40): a routine
+  // step on the way to merged, not a failure, so it reads as progress, the way
+  // checks running does. It outranks its checks and its review, as it does in
+  // the planner: the rebase comes next whatever they say.
+  if (pair.needsRebase) {
+    return dark
+      ? { text: 'shut down', tone: 'plain', signal: null }
+      : { text: 'base branch moved on — an engine rebases it, then merges', tone: 'progress', signal: null, brief: 'needs a rebase' };
+  }
   if (activity === 'waiting-ci') return { text: 'checks running', tone: 'progress', signal: null };
   if (pair.prPhase === 'review') {
     if (pair.approval === 'awaiting-approval') {
@@ -353,6 +363,8 @@ export function workGlyph(
   }
   if (work.pair.prPhase === 'completed') return 'merged';
   if (work.pair.approval === 'approved' || work.approval.approved) return 'approved';
+  // Rebased next whatever its checks say (#40), so no cross for them.
+  if (work.pair.needsRebase) return null;
   if (work.checks === 'failure') return 'failing';
   if (work.blockedBy.length > 0) return 'blocked';
   return null;
@@ -369,6 +381,8 @@ function tier(work: WorkView): number {
   const { pair } = work;
   if (pair.prPhase === 'completed') return 0;
   if (pair.approval === 'approved' || work.approval.approved) return 1;
+  // A merge waiting on its rebase (#40) is as near to moving as a ready PR.
+  if (pair.needsRebase) return 2;
   if (pair.prPhase === 'review') return 2;
   if (pair.prPhase === 'active') return work.checks === 'pending' ? 3 : 4;
   if (pair.prPhase === 'planning') return 5;

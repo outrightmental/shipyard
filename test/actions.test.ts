@@ -1092,7 +1092,7 @@ test("executeAction does not throw and records no squash-merge session when Base
   assert.ok(harness.sessions.some((s) => s.phase === "rebase-needed"));
 });
 
-test("executeAction rethrows BaseBranchModifiedError after MAX_REBASE_BEFORE_FAILURE attempts", async () => {
+test("executeAction kicks out to a merge failure after MAX_REBASE_BEFORE_FAILURE rebases do not converge", async () => {
   const pullRequest = createPullRequest({
     number: 52,
     linkedIssueNumbers: [22],
@@ -1120,8 +1120,71 @@ test("executeAction rethrows BaseBranchModifiedError after MAX_REBASE_BEFORE_FAI
       closingIssueNumbers: [22],
       pullRequestBody: "Old",
     }),
-    (err) => err instanceof BaseBranchModifiedError,
+    (err) =>
+      err instanceof Error &&
+      new RegExp(`PR #52 is still behind its base branch after ${MAX_REBASE_BEFORE_FAILURE} rebases`).test(err.message) &&
+      err.cause instanceof BaseBranchModifiedError,
   );
   // No new session recorded — the error propagates as a failure.
+  assert.deepEqual(harness.sessions, []);
+});
+
+test("executeAction counts only this PR's rebase-needed sessions toward the failure limit", async () => {
+  const pullRequest = createPullRequest({
+    number: 53,
+    linkedIssueNumbers: [23],
+    closingIssueNumbers: [23],
+    headRefName: "branch-53",
+  });
+  // Another PR's rebases, however many, do not push this one into failure.
+  const otherRebases = Array.from({ length: MAX_REBASE_BEFORE_FAILURE }, (_, i) =>
+    makeRebaseNeededSession(99, `2024-01-0${i + 1}T00:00:00.000Z`),
+  );
+  const harness = createHarness({
+    pullRequests: [pullRequest],
+    generatedDescription: "Polished",
+    squashMergeError: new BaseBranchModifiedError(53),
+    agentSessions: otherRebases,
+  });
+
+  const result = await run(harness, {
+    type: "squash-merge",
+    issueNumber: 23,
+    pullRequestNumber: 53,
+    pullRequestTitle: "Fix other",
+    pullRequestHeadRefName: "branch-53",
+    closingIssueNumbers: [23],
+    pullRequestBody: "Old",
+  });
+  assert.equal(result.mergeDeferred, true);
+  assert.deepEqual(harness.sessions.map((s) => s.phase), ["rebase-needed"]);
+});
+
+test("executeAction still throws a genuine merge error that is not a stale base", async () => {
+  const pullRequest = createPullRequest({
+    number: 54,
+    linkedIssueNumbers: [24],
+    closingIssueNumbers: [24],
+    headRefName: "branch-54",
+  });
+  const harness = createHarness({
+    pullRequests: [pullRequest],
+    generatedDescription: "Polished",
+    squashMergeError: new Error("GitHub API could not squash-merge PR #54; branch protection may be blocking the merge"),
+    agentSessions: [],
+  });
+
+  await assert.rejects(
+    run(harness, {
+      type: "squash-merge",
+      issueNumber: 24,
+      pullRequestNumber: 54,
+      pullRequestTitle: "Blocked",
+      pullRequestHeadRefName: "branch-54",
+      closingIssueNumbers: [24],
+      pullRequestBody: "Old",
+    }),
+    /branch protection/,
+  );
   assert.deepEqual(harness.sessions, []);
 });

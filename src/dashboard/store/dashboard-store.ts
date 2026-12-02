@@ -327,7 +327,14 @@ function applyActionComplete(state: DashboardState, data: Record<string, unknown
     cylinders = [...cylinders];
     cylinders[idx] = { ...cyl, status: 'done', thinkingLines: [] };
   }
-  return addToStream({ ...withMergedPresses(state, cyl), cylinders }, atMs, `✓ action [${data['actionIndex']}/${data['totalActions']}] complete`, idx, 'success', (data['repo'] as string) || '');
+  // A squash-merge GitHub refused because the base branch moved on (#40)
+  // completes without merging anything: the PR is rebased next, not merged.
+  const deferred = data['mergeDeferred'] === true;
+  const merged = deferred ? state : withMergedPresses(state, cyl);
+  const line = deferred
+    ? `↻ action [${data['actionIndex']}/${data['totalActions']}] complete — base branch moved on, rebasing before merge`
+    : `✓ action [${data['actionIndex']}/${data['totalActions']}] complete`;
+  return addToStream({ ...merged, cylinders }, atMs, line, idx, deferred ? 'info' : 'success', (data['repo'] as string) || '');
 }
 
 // How long a failed action is kept (`FAILURE_SHOW_MS`) is shared with the

@@ -79,7 +79,7 @@ A line has at most one signal, worked out with its status in `workStatus`, so th
 | `blocked` | orange, `--color-orange` | it is blocked by other issues, or labelled `manual` — Shipyard will not move it, so it is blocked on a person — a hold, like a usage limit or a shutdown, which are orange too |
 | `review` | yellow, `--color-yellow` | it waits on a person: ready for review, or parked for an approval Shipyard is asking for |
 | `approved` | turquoise, `--color-turquoise` | an approval going through: approved, and waiting for or undergoing its merge |
-| none | gray | merged; out of the queue; checks running; waiting for an engine; implementing; an approval sent and not yet answered; shut down |
+| none | gray | merged; out of the queue; checks running; a merge waiting on a rebase because its base branch moved on (#40); waiting for an engine; implementing; an approval sent and not yet answered; shut down |
 
 Red for an error, orange for a block and yellow for a PR awaiting review are the three the issue asked for (#286): the states the field most needs to be seen. A merged PR is an outcome nobody has to act on here, so it stays neutral, as the issue asked too; a `manual` PR, though, is blocked on a person and so takes orange like any other block (#21), no longer listed in the inbox. Every further state was to take blue or turquoise next, and an approval going through is one: an approved PR waiting for its merge is worth a glance — your press took, and the merge is coming — but it is not merged yet, and is not an alarm.
 

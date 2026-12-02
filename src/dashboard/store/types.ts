@@ -144,6 +144,10 @@ export interface LifecyclePair {
   /** Set while Shipyard has asked a person to review the PR on GitHub and waits
    *  for it (Project SDLC). The inbox lists it, with a link to the PR. */
   awaitingReview?: boolean;
+  /** Set while GitHub has refused its PR's squash-merge because the base
+   *  branch moved on, and Shipyard rebases it next and merges again (#40):
+   *  progress, drawn neutral like checks running — never an error. */
+  needsRebase?: boolean;
   /** Set on work in a repository Shipyard is subscribed to and no fleet member
    *  is assigned: it is on the field, and nothing is coming for it until one is. */
   unassigned?: boolean;

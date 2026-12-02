@@ -834,6 +834,44 @@ test("broadcastLifecycleUpdate: in project mode a PR parked for review says it w
   assert.ok(((await simple).pairs as Pair[]).every((p) => p.awaitingReview === undefined), "only project mode waits on GitHub");
 });
 
+test("broadcastLifecycleUpdate: a PR whose merge was refused for a stale base says it needs a rebase (#40)", async () => {
+  const snapshot = {
+    issues: [makeIssue({ number: 10 }), makeIssue({ number: 11 }), makeIssue({ number: 12 })],
+    pullRequests: [
+      makePR({ number: 20, closingIssueNumbers: [10], linkedIssueNumbers: [10] }),
+      // Refused, then rebased: back on the ordinary path to merge.
+      makePR({ number: 21, closingIssueNumbers: [11], linkedIssueNumbers: [11] }),
+      // Manual: a person's to move, whatever Shipyard last tried.
+      makePR({ number: 22, closingIssueNumbers: [12], linkedIssueNumbers: [12], labels: ["manual"] }),
+      // An orphan PR refused for a stale base.
+      makePR({ number: 23 }),
+    ],
+    agentSessions: [
+      reviewSession("a", 20, 10, "rebase-needed", "2024-01-01T00:00:00.000Z"),
+      reviewSession("b", 21, 11, "rebase-needed", "2024-01-01T00:00:00.000Z"),
+      reviewSession("c", 21, 11, "resolve-conflicts", "2024-01-02T00:00:00.000Z"),
+      reviewSession("d", 22, 12, "rebase-needed", "2024-01-01T00:00:00.000Z"),
+      reviewSession("e", 23, undefined, "rebase-needed", "2024-01-01T00:00:00.000Z"),
+    ],
+  };
+  type Pair = { pr: { number: number } | null; prPhase: string; needsRebase?: boolean };
+  const needsRebase = (pairs: Pair[], prNumber: number) => pairs.find((p) => p.pr?.number === prNumber)?.needsRebase;
+
+  const update = captureNextEvent("lifecycle-update");
+  broadcastLifecycleUpdate(snapshot, new Set(), new Set());
+  const pairs = (await update).pairs as Pair[];
+  assert.equal(needsRebase(pairs, 20), true);
+  assert.equal(needsRebase(pairs, 21), undefined, "rebased since");
+  assert.equal(needsRebase(pairs, 22), undefined, "manual");
+  assert.equal(needsRebase(pairs, 23), true, "an orphan PR too");
+
+  const merged = captureNextEvent("lifecycle-update");
+  broadcastLifecycleUpdate(snapshot, new Set(), new Set([10]));
+  const mergedPairs = (await merged).pairs as Pair[];
+  assert.equal(mergedPairs.find((p) => p.pr?.number === 20)?.prPhase, "completed");
+  assert.equal(needsRebase(mergedPairs, 20), undefined, "merged is merged");
+});
+
 test("broadcastIssueUpdate: emits nothing when the issue is labelled 'manual'", async () => {
   const issue = makeIssue({ number: 11, labels: ["manual"] });
   let emitted = false;

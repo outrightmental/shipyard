@@ -495,6 +495,55 @@ test("squashMergePullRequest raises BaseBranchModifiedError for a stale base bra
   assert.doesNotMatch(error.message, /branch protection/);
 });
 
+test("squashMergePullRequest treats a head branch behind its base as a stale base, and a required review as a genuine refusal", async (t) => {
+  captureStderr(t);
+  const refusals: Record<string, string> = {
+    "161": "Head branch is not up to date with the base branch",
+    "162": "At least 1 approving review is required by reviewers with write access.",
+  };
+  const fetchMock = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const match = /\/pulls\/(\d+)(\/merge)?$/.exec(String(url));
+      if (match && !match[2] && init?.method === undefined) {
+        return new Response(JSON.stringify({ node_id: "PR_node", draft: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (match?.[2] && init?.method === "PUT") {
+        return new Response(JSON.stringify({ message: refusals[match[1]!] }), {
+          status: 405,
+          statusText: "Method Not Allowed",
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    },
+  );
+  t.after(() => fetchMock.mock.restore());
+
+  const client = new GitHubClient({ owner: "outrightmental", repo: "readtheroom", token: "token" });
+  const refusal = async (pr: number): Promise<unknown> => {
+    try {
+      await client.squashMergePullRequest(pr, "Subject", "Body");
+    } catch (caught) {
+      return caught;
+    }
+    return undefined;
+  };
+
+  const behind = await refusal(161);
+  assert.ok(behind instanceof BaseBranchModifiedError, "behind its base: a rebase puts it right");
+  assert.equal(behind.pullRequestNumber, 161);
+
+  const reviewRequired = await refusal(162);
+  assert.ok(reviewRequired instanceof Error);
+  assert.ok(!(reviewRequired instanceof BaseBranchModifiedError), "a rebase does not put this right");
+  assert.match(reviewRequired.message, /branch protection may be blocking the merge/);
+});
+
 test("runtime source no longer shells out to gh CLI operations", () => {
   const files: string[] = [];
   const collect = (dir: string): void => {

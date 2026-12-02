@@ -11,6 +11,7 @@ import {
   parseBlockingRelationships,
   parseClosingIssueNumbers,
   parseLinkedIssueNumbers,
+  pullRequestNeedsRebase,
   stripNonAuthoredText,
 } from "../src/orchestrator.js";
 import type { AgentSession, Issue, PullRequest, RepositorySnapshot } from "../src/types.js";
@@ -1739,4 +1740,51 @@ test("buildPlan resumes normal flow (self-review) after resolve-conflicts follow
       pullRequestHeadSha: "sha-22",
     },
   ]);
+});
+
+test("buildPlan rebases a refused merge before anything else, even on a PR a human approved", () => {
+  const snapshot: RepositorySnapshot = {
+    issues: [createIssue({ number: 13, labels: ["review"] })],
+    pullRequests: [
+      createPullRequest({
+        number: 23,
+        linkedIssueNumbers: [13],
+        closingIssueNumbers: [13],
+        checksStatus: "pending",
+        pendingChecksStartedAt: new Date().toISOString(),
+      }),
+    ],
+    agentSessions: [
+      createSession({ id: "approve-4", issueNumber: 13, pullRequestNumber: 23, phase: "approval", updatedAt: "2024-01-01T00:00:00.000Z" }),
+      createSession({ id: "rebase-4", issueNumber: 13, pullRequestNumber: 23, phase: "rebase-needed", updatedAt: "2024-01-02T00:00:00.000Z" }),
+    ],
+  };
+
+  assert.deepEqual(buildPlan(snapshot, 3).actions, [
+    { type: "resolve-conflicts", issueNumber: 13, pullRequestNumber: 23, pullRequestHeadSha: "sha-23" },
+  ]);
+});
+
+test("pullRequestNeedsRebase is true only while a refused merge waits on its rebase (#40)", () => {
+  const pullRequest = createPullRequest({ number: 24, linkedIssueNumbers: [14], closingIssueNumbers: [14] });
+  const rebase = createSession({
+    id: "rebase-5", issueNumber: 14, pullRequestNumber: 24, phase: "rebase-needed", updatedAt: "2024-01-02T00:00:00.000Z",
+  });
+  const at = (sessions: AgentSession[], pr: PullRequest = pullRequest) =>
+    pullRequestNeedsRebase(pr, { agentSessions: sessions });
+
+  assert.equal(at([rebase]), true);
+  assert.equal(at([]), false, "never refused");
+  assert.equal(
+    at([rebase, createSession({ id: "r", issueNumber: 14, pullRequestNumber: 24, phase: "resolve-conflicts", status: "in_progress", updatedAt: "2024-01-03T00:00:00.000Z" })]),
+    false,
+    "an engine is rebasing it",
+  );
+  assert.equal(
+    at([rebase, createSession({ id: "r", issueNumber: 14, pullRequestNumber: 24, phase: "resolve-conflicts", updatedAt: "2024-01-03T00:00:00.000Z" })]),
+    false,
+    "rebased: back on the ordinary path to merge",
+  );
+  assert.equal(at([rebase], { ...pullRequest, labels: ["manual"] }), false, "a manual PR is a person's to move");
+  assert.equal(at([rebase], { ...pullRequest, state: "closed" }), false);
 });

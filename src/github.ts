@@ -154,10 +154,20 @@ export class BaseBranchModifiedError extends Error {
   }
 }
 
-/** True when `error` is GitHub's "Base branch was modified" merge refusal. */
+/**
+ * True when `error` is GitHub refusing a merge because the PR is behind its
+ * base: "Base branch was modified. Review and try the merge again.", or — under
+ * a branch protection rule that requires branches to be up to date — "Head
+ * branch is not up to date with the base branch" / "Head branch is out of
+ * date". Each is put right by a rebase, so each is the nominal rebase-needed
+ * path (#40). Every other refusal (required reviews or checks, a base branch
+ * policy) stays a genuine merge error.
+ */
 function isBaseBranchModifiedError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return /base branch was modified/i.test(error.message);
+  return /base branch was modified|not up to date with the base branch|head branch is out of date/i.test(
+    error.message,
+  );
 }
 
 function isBranchProtectionMergeError(error: unknown): boolean {

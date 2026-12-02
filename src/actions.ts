@@ -750,10 +750,17 @@ export async function executeAction(
             // dashboard broadcast). The planner schedules the rebase next.
             return { mergeDeferred: true };
           }
-          // Too many consecutive rebase cycles — give up and surface as a failure.
+          // Too many rebase cycles without the merge landing — the nominal
+          // path does not converge, so kick out to failure: the action is
+          // recorded as failed, backed off, and shown as an error (#40).
           console.warn(
             `[shipyard] PR #${action.pullRequestNumber}: base branch modified ${priorRebases} times ` +
             `consecutively without converging — treating as a merge failure.`,
+          );
+          throw new Error(
+            `PR #${action.pullRequestNumber} is still behind its base branch after ` +
+              `${priorRebases} rebase${priorRebases === 1 ? "" : "s"}; the merge does not converge.`,
+            { cause: error },
           );
         }
         throw error;

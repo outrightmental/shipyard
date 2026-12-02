@@ -76,6 +76,9 @@ flowchart TD
     RESULT2{"Changes\npushed?"}
 
     SQUASH["squash-merge\nShipyard generates final PR body\nand squash-merges"]
+    MERGED{"GitHub\naccepts?"}
+    REBASE["rebase-needed (nominal)\nbase branch moved on"]
+    STUCK(["Merge failure\n(rebases do not converge)"])
     DONE(["Issue auto-closed"])
 
     REQUEST["request-review\nShipyard marks PR ready-for-review\nrequests human review\nmoves issue → In Review"]
@@ -91,7 +94,10 @@ flowchart TD
     REVIEW_RESULT -->|"No — clean"| PROJECT
     PROJECT -->|Simple SDLC| REVIEW2 --> RESULT2
     RESULT2 -->|"Yes — pushed fixes"| CI
-    RESULT2 -->|"No — second clean pass"| SQUASH --> DONE
+    RESULT2 -->|"No — second clean pass"| SQUASH --> MERGED
+    MERGED -->|Merged| DONE
+    MERGED -->|"Behind its base"| REBASE -->|"resolve-conflicts\nrebases"| CI
+    MERGED -->|"Behind its base, 3 rebases on"| STUCK
     PROJECT -->|Project SDLC| REQUEST --> HUMAN
     HUMAN -->|"Draft / new comments /\nmoved back to Ready"| REVIEW
     HUMAN -->|"Approved & merged"| DONE
@@ -159,6 +165,8 @@ The six orchestrator action types each record a session in the local store. The 
 | `request-review` | (Project SDLC, or a PR gated by the `review` label) Shipyard marks the PR ready-for-review, requests human review from configured reviewers, and moves the issue to "In Review" in project mode. |
 
 One more phase is recorded without being an action: `approval`, written when a human presses **Approve** on a review-gated PR's card in the Dashboard's inbox. It tells the planner to carry on with the `squash-merge` the `review` label held back — on an engine cylinder like any other action, behind the same CI and conflict gate. Work done on the PR after the approval (fixing failing checks, resolving conflicts, re-reviewing after new comments or a return to draft) puts it back up for approval.
+
+Another, `rebase-needed`, is the nominal path a merge takes when its base branch has moved on (#40). GitHub refuses the squash-merge ("Base branch was modified", or "not up to date with the base branch" under a rule requiring up-to-date branches), and that refusal is a routine step of the lifecycle, not an error: the `squash-merge` action records `rebase-needed` and returns normally, so no failure is recorded, no backoff starts and the dashboard shows no alarm. The planner answers it with `resolve-conflicts`, whatever the PR's checks say, which rebases the branch onto its base; the ordinary path — checks, self-review, `squash-merge` — then carries it to the merge. It exits two ways: **success**, when the rebased PR merges; and **failure**, once a PR has been refused for a stale base `MAX_REBASE_BEFORE_FAILURE` (3) times without merging, when the refusal is thrown as an ordinary merge failure (backoff, inbox alarm, red line). A rebase that cannot be done fails the `resolve-conflicts` action, which is reported like any other. Every other merge refusal — required reviews or checks, a base branch policy — stays a genuine error.
 
 Each action is idempotent through session state. A later iteration observes what changed (new head SHA, clean review flag) and moves to the next phase instead of repeating completed work.
 

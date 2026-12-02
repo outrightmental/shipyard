@@ -66,7 +66,7 @@ export class ShipyardSettings extends LitElement {
   }
 
   private _engineDefaultsCard(view: ConsoleView) {
-    const busy = this._busy !== null || !view.loaded;
+    const busy = this._busy !== null;
     const d = view.engineDefaults;
     const save = (field: keyof EngineDefaults) => (v: string | undefined) => this._saveEngineDefaults(d, field, v);
     return html`
@@ -89,6 +89,12 @@ export class ShipyardSettings extends LitElement {
   override render() {
     const view = this._view;
     if (!view) return html``;
+    if (!view.loaded) {
+      // Until Shipyard is read, the engine defaults are not known: empty fields would read as "platform default".
+      return view.error
+        ? html`<div class="console-starting" role="status">Shipyard could not be read: ${view.error}</div>`
+        : html`<div class="console-starting" role="status"><span class="console-spinner" aria-hidden="true"></span>Reading the fleet…</div>`;
+    }
     return html`
       <div class="console-scroll">
         <header class="console-page-head">

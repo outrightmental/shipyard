@@ -47,8 +47,9 @@ const MACHINE_KEYS = [
 
 /**
  * The machine's own settings, from `<home>/env.yaml` when there is one: how
- * long a run may take, how much disk to keep free. Everything about what the member works on comes from Shipyard, and a
- * key that says otherwise here is left out.
+ * long a run may take, how much disk to keep free. Everything about what the
+ * member works on, and which models and effort it uses, comes from Shipyard,
+ * and a key that says otherwise here is left out.
  */
 export function machineSettings(home: string): Partial<EnvConfig> {
   const file = join(home, "env.yaml");

@@ -3,6 +3,7 @@ import type { AvailableRepo, EngineDefaults, GitHubStatus, RepoSettings, Subscri
 import { formatClockTime } from '../shared/format.js';
 import { errorLine, type Api } from './api.js';
 import type { ConsoleView, FleetStore } from './fleet-store.js';
+import { icons } from './icons.js';
 import {
   browserStorage,
   forgetKeptRepositories,
@@ -147,6 +148,24 @@ export function repoRows(available: readonly AvailableRepo[], subscribed: readon
     if ((a.subscribed === null) !== (b.subscribed === null)) return a.subscribed === null ? 1 : -1;
     return a.repo.toLowerCase() < b.repo.toLowerCase() ? -1 : 1;
   });
+}
+
+/**
+ * The model and effort a repository may set for itself, over the platform's
+ * engine defaults. Its other settings are not overrides of anything.
+ */
+export const ENGINE_OVERRIDES = ['initialModel', 'reviewModel', 'initialEffort', 'reviewEffort', 'describeModel'] as const satisfies readonly (keyof RepoSettings)[];
+
+/** The repository sets at least one model or effort of its own: its override icon is lit. */
+export function hasEngineOverride(settings: RepoSettings | null | undefined): boolean {
+  return ENGINE_OVERRIDES.some((field) => settings?.[field] !== undefined && settings[field] !== '');
+}
+
+/** The repository's settings with every model and effort override gone, and everything else as it was. */
+export function withoutEngineOverrides(settings: RepoSettings | null | undefined): RepoSettings {
+  const next: RepoSettings = { ...settings };
+  for (const field of ENGINE_OVERRIDES) delete next[field];
+  return next;
 }
 
 /**
@@ -410,6 +429,17 @@ export class ShipyardRepos extends LitElement {
     void this._run(`repo:${row.repo}`, () => this.api!.put(this._path(row.repo), { settings: next }));
   }
 
+  /**
+   * Back to the engine defaults: every model and effort override is cleared
+   * in one save, and the panel they were set from closes. At once — each is
+   * as easily set again as it was set.
+   */
+  private _resetRepoSettings(row: RepoRow) {
+    this._expanded.delete(row.repo);
+    this.requestUpdate();
+    void this._run(`repo:${row.repo}`, () => this.api!.put(this._path(row.repo), { settings: withoutEngineOverrides(row.subscribed?.settings) }));
+  }
+
   private _saveEngineDefaults(drawn: Drawn, field: keyof EngineDefaults, value: string | undefined) {
     const next: Record<string, unknown> = { ...drawn.engineDefaults };
     if (value !== undefined && value !== '') next[field] = value;
@@ -460,6 +490,7 @@ export class ShipyardRepos extends LitElement {
     const orphaned = assigned !== '' && !members.some((member) => member.id === assigned);
     const expanded = subscribed !== null && this._expanded.has(row.repo);
     const s = subscribed?.settings ?? {};
+    const overridden = hasEngineOverride(s);
     return html`
       <tr class="${subscribed ? 'is-subscribed' : ''}" aria-busy="${active ? 'true' : 'false'}">
         <td>
@@ -474,9 +505,12 @@ export class ShipyardRepos extends LitElement {
           ${subscribed
             ? html`<div>
                 <button
-                  class="console-button is-quiet" type="button" style="margin-top:0.25rem"
+                  class="console-button is-quiet console-override${overridden ? ' is-lit' : ''}" type="button" style="margin-top:0.25rem"
+                  aria-expanded="${expanded ? 'true' : 'false'}"
+                  aria-label="${overridden ? `Model and effort overrides for ${row.repo} (some set)` : `Model and effort overrides for ${row.repo}`}"
+                  title="${overridden ? 'Model and effort: overridden for this repository' : 'Model and effort: engine defaults'}"
                   @click=${() => { if (expanded) this._expanded.delete(row.repo); else this._expanded.add(row.repo); this.requestUpdate(); }}
-                >${expanded ? 'Hide settings' : 'Settings'}</button>
+                >${icons.override()}</button>
               </div>`
             : nothing}
           ${expanded ? html`
@@ -486,6 +520,11 @@ export class ShipyardRepos extends LitElement {
               ${this._effortSelect('Initial effort', s.initialEffort, (v) => this._saveRepoSettings(row, 'initialEffort', v), busy)}
               ${this._effortSelect('Review effort', s.reviewEffort, (v) => this._saveRepoSettings(row, 'reviewEffort', v), busy)}
               ${this._modelInput('Describe model', s.describeModel, (v) => this._saveRepoSettings(row, 'describeModel', v), busy)}
+              ${overridden
+                ? html`<div style="grid-column:1 / -1">
+                    <button class="console-link console-reset" type="button" ?disabled=${busy} @click=${() => this._resetRepoSettings(row)}>Reset to default</button>
+                  </div>`
+                : nothing}
             </div>` : nothing}
         </td>
         <td>

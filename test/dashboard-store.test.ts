@@ -1576,6 +1576,18 @@ test("reducer: an engine's other actions on a pressed PR, or a failed merge, mar
   assert.equal(s.approvalPresses.get("o/a#10")?.merged, undefined);
 });
 
+test("reducer: a squash-merge deferred for a rebase (#40) marks no press merged, and is no failure", () => {
+  let s = recordApprovalPress(initialState(), PRESSED, true, 1_000);
+  s = dashboardReducer(s, makeEvent("action-start", {
+    actionIndex: 1, totalActions: 3, repo: "o/a", type: "squash-merge", issueNumber: 1, pullRequestNumber: 10, description: "d",
+  }));
+  s = dashboardReducer(s, makeEvent("action-complete", { actionIndex: 1, totalActions: 3, repo: "o/a", mergeDeferred: true }));
+
+  assert.equal(s.approvalPresses.get("o/a#10")?.merged, undefined, "nothing merged: the PR is rebased next");
+  assert.equal(s.failures.size, 0, "a stale base is not a failure");
+  assert.equal(s.cylinders[0]?.status, "done");
+});
+
 test("reducer: a press is dropped once its project's lifecycle no longer lists the PR", () => {
   let s = recordApprovalPress(initialState(), PRESSED, true, 1_000);
   s = recordApprovalPress(s, { repo: "o/b", pullRequestNumber: 12 }, true, 1_000);

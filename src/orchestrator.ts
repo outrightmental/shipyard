@@ -414,6 +414,30 @@ export function awaitsHumanReview(
   return status?.toLowerCase() !== "ready";
 }
 
+/**
+ * Whether an open PR is on the nominal rebase-needed path (#40): its last
+ * squash-merge was refused because the base branch moved on, and the rebase
+ * the planner schedules next (`resolve-conflicts`) has not started yet. Not an
+ * error — the dashboard draws it as progress, the way it does checks running.
+ *
+ * Mirrors the `rebase-needed` rule in `planPullRequestAction`: the latest
+ * completed session on the PR is the refusal, and no engine is on it. A
+ * `manual` PR is a person's to move, never Shipyard's.
+ */
+export function pullRequestNeedsRebase(
+  pullRequest: PullRequest,
+  snapshot: Pick<RepositorySnapshot, "agentSessions">,
+): boolean {
+  if (pullRequest.state !== "open" || isManualPullRequest(pullRequest)) return false;
+  const sessions = getRelevantSessions(
+    snapshot.agentSessions,
+    pullRequest.linkedIssueNumbers,
+    pullRequest.number,
+  );
+  if (sessions.some(isActiveSession)) return false;
+  return getLatestCompletedSession(sessions)?.phase === "rebase-needed";
+}
+
 /** Whether `sessions` (a PR's relevant sessions) hold a dashboard approval of it (#274). */
 function hasApproval(sessions: readonly AgentSession[]): boolean {
   return sessions.some((session) => session.phase === "approval" && session.status === "completed");

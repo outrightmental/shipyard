@@ -1,6 +1,11 @@
 import { globalEventEmitter, type EventEmitter } from "./event-emitter.js";
 import type { GitHubRateLimitHold } from "./github-rate-limit.js";
-import { awaitsHumanReview, reviewApprovalState, type ReviewApproval } from "./orchestrator.js";
+import {
+  awaitsHumanReview,
+  pullRequestNeedsRebase,
+  reviewApprovalState,
+  type ReviewApproval,
+} from "./orchestrator.js";
 import type { RepositorySnapshot, PullRequest, Issue, Commit } from "./types.js";
 
 // Issues labelled "manual" are intentionally hidden from the dashboard; the
@@ -55,6 +60,13 @@ export interface LifecyclePair {
    * can move such a PR on, so its inbox lists it with a link.
    */
   awaitingReview?: true;
+  /**
+   * Set while a PR is on the nominal rebase-needed path (#40): GitHub refused
+   * its squash-merge because the base branch moved on, and Shipyard rebases it
+   * next and tries the merge again. Progress, not an error: the dashboard draws
+   * it neutral, the way it draws checks running.
+   */
+  needsRebase?: true;
 }
 
 function phaseSortPriority(phase: string, isBlocked: boolean): number {
@@ -117,6 +129,8 @@ export function broadcastLifecycleUpdate(
         }),
         ...(isManualPullRequest(pr) && { disabled: true }),
         ...(!completedIssueNumbers.has(issueNumber) && approvalOf(pr)),
+        ...(!completedIssueNumbers.has(issueNumber) &&
+          pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
       });
     }
   }
@@ -142,6 +156,7 @@ export function broadcastLifecycleUpdate(
       colorIndex: pr.number % 6,
       ...(isManualPullRequest(pr) && { disabled: true }),
       ...approvalOf(pr),
+      ...(pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
     });
   }
 

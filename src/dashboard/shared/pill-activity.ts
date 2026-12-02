@@ -18,6 +18,9 @@ import { workingCylinder } from './working-cylinder.js';
  *   a PR past pending checks, so that is why no engine is working it.
  * - `review`: its PR is ready for review — and not yet approved for merge on
  *   the dashboard (#274), when it is no longer waiting on a reviewer.
+ *
+ * A PR that needs a rebase before it can merge (#40) is in none of these: an
+ * engine rebases it next, whatever its checks are doing.
  */
 export type PillActivity = 'working' | 'manual' | 'waiting-ci' | 'review';
 
@@ -44,6 +47,9 @@ export function pillActivity(
 ): PillActivity | null {
   if (workingCylinder(pair, cylinders)) return 'working';
   if (pair.disabled) return 'manual';
+  // A PR whose merge was refused for a stale base is rebased next whatever its
+  // checks say (#40): it waits on neither them nor a reviewer, but on an engine.
+  if (pair.needsRebase) return null;
   if (waitingOnChecks(pair)) return 'waiting-ci';
   if (pair.prPhase === 'review' && pair.approval !== 'approved') return 'review';
   return null;

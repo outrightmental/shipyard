@@ -1270,6 +1270,9 @@ async function runEngine(
             totalActions: globalMaxConcurrency,
             repo: ctx.repoKey,
             noCommitsPushed: result.noCommitsPushed || false,
+            // A squash-merge GitHub refused for a stale base (#40) completed
+            // nominally but merged nothing: the dashboard must not say merged.
+            ...(result.mergeDeferred && { mergeDeferred: true }),
           });
 
           actionCooldowns.recordSuccess(repoActionKey(ctx.repoKey, action));

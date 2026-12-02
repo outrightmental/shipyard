@@ -73,7 +73,8 @@ export class ShipyardSettings extends LitElement {
       <section class="console-card" aria-label="Engine defaults">
         <header class="console-card-head"><h2>Engine defaults</h2></header>
         <p class="console-note">
-          Platform-wide model and effort for each development phase. Per-repository settings override these.
+          Platform-wide model and effort for each development phase. Per-repository settings override these. A
+          machine's own <code>~/.shipyard/env.yaml</code> has no say in them.
         </p>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem">
           ${modelInput('Initial model', d.initialModel, save('initialModel'), busy)}

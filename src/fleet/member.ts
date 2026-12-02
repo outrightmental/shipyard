@@ -33,35 +33,65 @@ export const NOTE_CLAUDE = "CLAUDE_AUTH";
 /** How long a member that cannot update itself waits before it looks again. */
 const UPDATE_RETRY_MS = 10 * 60_000;
 
-/** What of env.yaml a machine may still say for itself: how its own engines run, never what they work on. */
+/**
+ * What of env.yaml a machine may still say for itself: how its own engines
+ * run on this machine, never what they work on nor which models they use.
+ * Models and effort are set in Shipyard — platform-wide engine defaults,
+ * overridden per repository — as are the repositories assigned and the size
+ * of the pool.
+ */
 const MACHINE_KEYS = [
-  "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
-  "claude_describe_model", "claude_timeout_seconds", "cycle_minimum_seconds", "checkout_retention_hours",
+  "claude_timeout_seconds", "cycle_minimum_seconds", "checkout_retention_hours",
   "min_free_disk_gb", "dashboard_port", "anthropic_usage_token", "github_api_base_url", "github_api_version",
 ] as const;
 
+/** A machine's env.yaml as the member reads it: what it keeps, and what it leaves out because Shipyard sets it. */
+export interface MachineEnv {
+  settings: Partial<EnvConfig>;
+  /** Keys the file sets that a member ignores, in the order the file has them. */
+  ignored: string[];
+}
+
 /**
- * The machine's own settings, from `<home>/env.yaml` when there is one: the
- * models its engines use, how long a run may take, how much disk to keep
- * free. Everything about what the member works on comes from Shipyard, and a
- * key that says otherwise here is left out.
+ * The machine's own settings, from `<home>/env.yaml` when there is one: how
+ * long a run may take, how much disk to keep free, its dashboard's port.
+ * Everything about what the member works on, and the models and effort its
+ * engines use, comes from Shipyard; a key that says otherwise here is left
+ * out, and named in `ignored`.
  */
-export function machineSettings(home: string): Partial<EnvConfig> {
+export function readMachineEnv(home: string): MachineEnv {
   const file = join(home, "env.yaml");
-  if (!existsSync(file)) return {};
+  if (!existsSync(file)) return { settings: {}, ignored: [] };
   let raw: unknown;
   try {
     raw = loadYaml(readFileSync(file, "utf8"));
   } catch (error) {
     throw new Error(`${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (typeof raw !== "object" || raw === null) return {};
+  if (typeof raw !== "object" || raw === null) return { settings: {}, ignored: [] };
+  const allowed: ReadonlySet<string> = new Set(MACHINE_KEYS);
   const settings: Record<string, unknown> = {};
-  for (const key of MACHINE_KEYS) {
-    const value = (raw as Record<string, unknown>)[key];
-    if (value !== undefined && value !== null) settings[key] = value;
+  const ignored: string[] = [];
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === undefined || value === null) continue;
+    if (allowed.has(key)) settings[key] = value;
+    else ignored.push(key);
   }
-  return settings as Partial<EnvConfig>;
+  return { settings: settings as Partial<EnvConfig>, ignored };
+}
+
+/** The machine's own settings from `<home>/env.yaml`, without what it ignores. See `readMachineEnv`. */
+export function machineSettings(home: string): Partial<EnvConfig> {
+  return readMachineEnv(home).settings;
+}
+
+/** What a member says when its env.yaml sets keys it ignores, or null when there are none. */
+export function ignoredKeysLine(home: string, ignored: readonly string[]): string | null {
+  if (ignored.length === 0) return null;
+  return (
+    `${join(home, "env.yaml")} sets ${ignored.join(", ")}, which a fleet member ignores: ` +
+    `models, effort, repositories and assignments are set in Shipyard (Repositories, Fleet). Remove them from the file.`
+  );
 }
 
 /** A repository as Shipyard assigned it, as the engine pool's project configuration describes it. */
@@ -83,20 +113,26 @@ export function projectOf(repo: MemberConfig["repos"][number]): ProjectEnvConfig
 
 /**
  * What a member's configuration is as the configuration Shipyard's engine pool
- * reads: Shipyard's word on the pool's size and the repositories, the
- * machine's own on how its engines run.
+ * reads: Shipyard's word on the pool's size, the repositories and the models
+ * and effort its engines use; the machine's own on how long a run may take,
+ * its disk and its dashboard.
  *
- * Priority (highest wins): per-repo RepoSettings → machine env.yaml → platform engineDefaults → hard defaults.
+ * Model and effort priority (highest wins): per-repo RepoSettings → platform
+ * engineDefaults → hard defaults. A machine's env.yaml has no say in them.
  */
 export function envConfigOf(config: MemberConfig, machine: Partial<EnvConfig>): EnvConfig {
   const engineDefaults = config.engineDefaults ?? {};
+  // Only what a machine may say for itself, whoever built `machine`.
+  const own = Object.fromEntries(
+    Object.entries(machine).filter(([key]) => (MACHINE_KEYS as readonly string[]).includes(key)),
+  ) as Partial<EnvConfig>;
   return {
+    ...own,
     ...(engineDefaults.initialModel ? { claude_code_initial_model: engineDefaults.initialModel } : {}),
     ...(engineDefaults.reviewModel ? { claude_code_review_model: engineDefaults.reviewModel } : {}),
     ...(engineDefaults.initialEffort ? { claude_code_initial_effort: engineDefaults.initialEffort } : {}),
     ...(engineDefaults.reviewEffort ? { claude_code_review_effort: engineDefaults.reviewEffort } : {}),
     ...(engineDefaults.describeModel ? { claude_describe_model: engineDefaults.describeModel } : {}),
-    ...machine,
     max_concurrency: config.maxConcurrency,
     dashboard_title: config.member.name,
     // No token is configured anywhere: Shipyard mints the member's (github-token.ts).
@@ -210,11 +246,14 @@ export class FleetMember {
       );
     }
     this.enrollment = enrollment;
-    this.machine = machineSettings(home);
+    const machineEnv = readMachineEnv(home);
+    this.machine = machineEnv.settings;
     this.root = options.root ?? REPO_ROOT;
     this.commit = options.commit !== undefined ? options.commit : checkoutCommit(this.root);
     this.update = options.update ?? fastForwardTo;
     this.log = options.log;
+    const ignoredLine = ignoredKeysLine(home, machineEnv.ignored);
+    if (ignoredLine) this.log(ignoredLine);
     this.emitter = options.emitter;
     this.client = new PlatformClient({
       platformUrl: enrollment.platformUrl,

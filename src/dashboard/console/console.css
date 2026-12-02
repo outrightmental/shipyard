@@ -384,6 +384,17 @@ html, body {
 .console-button.is-danger { background: transparent; border-color: rgba(var(--color-red-rgb), .5); color: var(--color-red); }
 .console-button.is-danger:hover, .console-button.is-danger:focus-visible { background: rgba(var(--color-red-rgb), .12); border-color: var(--color-red); }
 
+/* A repository's optional override: sliders, dim while it keeps to the engine defaults, lit once it sets any of its own. */
+.console-override { width: 34px; padding: 0; }
+.console-override svg { width: 16px; height: 16px; }
+.console-override.is-lit { color: var(--color-yellow); }
+.console-override.is-lit:hover, .console-override.is-lit:focus-visible { color: var(--color-yellow); }
+.console-override.is-lit svg { filter: drop-shadow(0 0 3px rgba(var(--color-yellow-rgb), .55)); }
+.console-override.is-lit .console-override-knob { fill: currentColor; }
+/* Reset to default: a link, in words, though it is a button. */
+.console-reset { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+.console-reset:disabled { opacity: .5; cursor: default; }
+
 .console-input {
   height: 34px;
   padding: 0 10px;

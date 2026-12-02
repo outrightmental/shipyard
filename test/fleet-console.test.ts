@@ -17,7 +17,7 @@ import {
   readKeptRepositories,
   type KeptRepositories,
 } from "../src/dashboard/console/kept-repositories.js";
-import { AvailableList, repoRows } from "../src/dashboard/console/repos-page.js";
+import { AvailableList, hasEngineOverride, repoRows, ShipyardRepos, withoutEngineOverrides } from "../src/dashboard/console/repos-page.js";
 import { noticeCounts, pageOf } from "../src/dashboard/console/shipyard-app.js";
 import { hitTest, layoutField, type HeaderNode } from "../src/dashboard/field/layout.js";
 import { fieldModel } from "../src/dashboard/field/model.js";
@@ -30,7 +30,7 @@ import { fleetNotices } from "../src/shared/notices.js";
 import { CENTRAL_MEMBER_ID, type ConsoleState, type FleetMember, type GitHubStatus, type SubscribedRepo } from "../src/shared/protocol.js";
 import { isProcessKey, replayOp } from "../src/shared/replay-cache.js";
 import { systemReadingOf } from "../src/shared/system.js";
-import { click, findTemplates, flatten, makeEvent, paintField, stateWith, tokensPalette, triplet } from "./dashboard-helpers.js";
+import { click, findTemplate, findTemplates, flatten, makeEvent, paintField, stateWith, tokensPalette, triplet } from "./dashboard-helpers.js";
 
 // The console (#3): Shipyard's dashboard as the sum of its fleet's, the
 // burning section grouped by fleet member with each member's own usage in its
@@ -711,6 +711,80 @@ test("the repositories listed are the ones the app can see and the ones subscrib
     ["acme/Alpha", false, true],
     ["acme/zeta", false, true],
   ]);
+});
+
+test("a repository's override icon is lit when it sets any model or effort of its own, and only then", () => {
+  assert.equal(hasEngineOverride({}), false);
+  assert.equal(hasEngineOverride(undefined), false);
+  assert.equal(hasEngineOverride({ maxConcurrency: 2, focusMode: true }), false, "settings that override nothing do not light it");
+  assert.equal(hasEngineOverride({ initialModel: "" }), false);
+  for (const set of [
+    { initialModel: "claude-haiku-5-5" }, { reviewModel: "claude-opus-5-5" }, { initialEffort: "low" },
+    { reviewEffort: "max" }, { describeModel: "claude-haiku-5-5" },
+  ]) assert.equal(hasEngineOverride(set), true, JSON.stringify(set));
+  assert.deepEqual(
+    withoutEngineOverrides({ maxConcurrency: 2, focusMode: true, initialModel: "claude-haiku-5-5", reviewEffort: "low", describeModel: "claude-opus-5-5" }),
+    { maxConcurrency: 2, focusMode: true },
+  );
+});
+
+/** The Repositories page drawn from a fleet that has been read, without a browser. */
+function reposPage(repos: SubscribedRepo[]) {
+  const page = new ShipyardRepos();
+  const puts: Array<[string, unknown]> = [];
+  let refreshed = 0;
+  const api = { put: async (path: string, body: unknown) => { puts.push([path, body]); return {}; } } as unknown as Api;
+  const store = { refresh: async () => { refreshed += 1; } } as unknown as FleetStore;
+  Object.assign(page, {
+    api, store,
+    _view: {
+      loaded: true, error: null, connection: "connected", release: null, operatorEmail: null,
+      members: [member("m_a", "atlas", repos.map((r) => r.repo))], repos, github: GITHUB, engineDefaults: {}, clockSkewMs: 0,
+    },
+  });
+  const override = (repo: string) =>
+    findTemplates(page.render(), "console-override").find((button) => flatten(button).includes(`overrides for ${repo}`));
+  return { page, puts, override, refreshed: () => refreshed };
+}
+
+test("each repository's model and effort are behind an override icon, lit when it has any set", () => {
+  const plain = subscribed("acme/plain", "m_a");
+  const tuned = { ...subscribed("acme/tuned", "m_a"), settings: { maxConcurrency: 2, reviewEffort: "low" } };
+  const { page, override } = reposPage([plain, tuned]);
+  const markup = flatten(page.render());
+  assert.ok(!/>\s*(Hide settings|Settings)\s*</.test(markup), "the word is gone");
+  assert.ok(markup.includes('class="console-override-knob"'), "the icon is drawn");
+  assert.ok(!flatten(override("acme/plain")).includes("is-lit"));
+  assert.ok(flatten(override("acme/plain")).includes('title="Model and effort: engine defaults"'));
+  assert.ok(flatten(override("acme/tuned")).includes("console-override is-lit"));
+  assert.ok(flatten(override("acme/tuned")).includes('aria-expanded="false"'));
+
+  // Opening one that keeps to the defaults offers nothing to reset.
+  click(override("acme/plain"));
+  assert.ok(flatten(override("acme/plain")).includes('aria-expanded="true"'));
+  assert.ok(!flatten(page.render()).includes("Reset to default"));
+});
+
+test("reset to default clears every model and effort override in one save, keeps the rest, and closes the panel", async () => {
+  const tuned = {
+    ...subscribed("acme/tuned", "m_a"),
+    settings: { maxConcurrency: 2, initialModel: "claude-haiku-5-5", reviewModel: "claude-opus-5-5", initialEffort: "high", reviewEffort: "low", describeModel: "claude-haiku-5-5" },
+  };
+  const { page, puts, override, refreshed } = reposPage([tuned]);
+  click(override("acme/tuned"));
+  assert.ok(flatten(override("acme/tuned")).includes('aria-expanded="true"'));
+  const reset = findTemplate(page.render(), "console-reset");
+  assert.ok(flatten(reset).includes("Reset to default"));
+  click(reset);
+  assert.ok(flatten(override("acme/tuned")).includes('aria-expanded="false"'), "the panel closes at once");
+  assert.ok(!flatten(page.render()).includes("Reset to default"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(puts, [["/repos/acme/tuned", { settings: { maxConcurrency: 2 } }]]);
+  assert.equal(refreshed(), 1);
+
+  // The fleet as read again has none set: the icon goes dark.
+  Object.assign(page, { _view: { ...(page as unknown as { _view: object })._view, repos: [{ ...tuned, settings: { maxConcurrency: 2 } }] } });
+  assert.ok(!flatten(override("acme/tuned")).includes("is-lit"));
 });
 
 // ── The machines ─────────────────────────────────────────────────────────────

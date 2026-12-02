@@ -52,6 +52,31 @@ const MACHINE_KEYS = [
  * and a key that says otherwise here is left out.
  */
 export function machineSettings(home: string): Partial<EnvConfig> {
+  const raw = readMachineFile(home);
+  const settings: Record<string, unknown> = {};
+  for (const key of MACHINE_KEYS) {
+    const value = raw[key];
+    if (value !== undefined && value !== null) settings[key] = value;
+  }
+  return settings as Partial<EnvConfig>;
+}
+
+/** Model and effort keys env.yaml once set for a machine, and no longer may. */
+const RETIRED_MODEL_KEYS = [
+  "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
+  "claude_describe_model",
+] as const;
+
+/**
+ * The model and effort keys `<home>/env.yaml` still sets, which are ignored:
+ * so a machine that used to choose its own models can say it no longer does.
+ */
+export function ignoredModelSettings(home: string): string[] {
+  const raw = readMachineFile(home);
+  return RETIRED_MODEL_KEYS.filter((key) => raw[key] !== undefined && raw[key] !== null);
+}
+
+function readMachineFile(home: string): Record<string, unknown> {
   const file = join(home, "env.yaml");
   if (!existsSync(file)) return {};
   let raw: unknown;
@@ -60,13 +85,7 @@ export function machineSettings(home: string): Partial<EnvConfig> {
   } catch (error) {
     throw new Error(`${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (typeof raw !== "object" || raw === null) return {};
-  const settings: Record<string, unknown> = {};
-  for (const key of MACHINE_KEYS) {
-    const value = (raw as Record<string, unknown>)[key];
-    if (value !== undefined && value !== null) settings[key] = value;
-  }
-  return settings as Partial<EnvConfig>;
+  return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
 }
 
 /** A repository as Shipyard assigned it, as the engine pool's project configuration describes it. */
@@ -222,6 +241,13 @@ export class FleetMember {
     this.commit = options.commit !== undefined ? options.commit : checkoutCommit(this.root);
     this.update = options.update ?? fastForwardTo;
     this.log = options.log;
+    const ignored = ignoredModelSettings(home);
+    if (ignored.length > 0) {
+      this.log(
+        `${join(home, "env.yaml")} sets ${ignored.join(", ")}, which a fleet member ignores: ` +
+          `models and effort come from Shipyard (Settings → Engine defaults, and each repository's own settings).`,
+      );
+    }
     this.emitter = options.emitter;
     this.client = new PlatformClient({
       platformUrl: enrollment.platformUrl,

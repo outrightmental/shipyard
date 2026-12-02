@@ -9,7 +9,7 @@ import { EventEmitter, type DashboardEvent } from "../src/event-emitter.js";
 import { enrollMachine, EnrollRefused, waitUntilOnline } from "../src/fleet/enroll.js";
 import { GitHubTokenKeeper, RENEW_WITH_LESS_THAN_MS } from "../src/fleet/github-token.js";
 import { hostInfo, readEnrollment, readToken } from "../src/fleet/machine.js";
-import { diffRepos, envConfigOf, FleetMember, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, type FleetHooks } from "../src/fleet/member.js";
+import { diffRepos, envConfigOf, FleetMember, ignoredModelSettings, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, type FleetHooks } from "../src/fleet/member.js";
 import { installService, launchdPlist, systemdUnit, windowsServiceCommand, windowsServiceScript } from "../src/fleet/service.js";
 import { availableFromVmStat, cpuUse, LoopLag, SystemMonitor, type CoreTimes, type SystemProbe } from "../src/fleet/system-monitor.js";
 import { fastForwardTo, needsUpdate, RESTART_EXIT_CODE, type GitRunner, type UpdateResult } from "../src/fleet/update.js";
@@ -242,6 +242,7 @@ test("Shipyard says what a member works on and which models it uses; the machine
   const home = mkdtempSync(join(os.tmpdir(), "shipyard-env-"));
   try {
     assert.deepEqual(machineSettings(home), {}, "no env.yaml is no settings");
+    assert.deepEqual(ignoredModelSettings(home), [], "no env.yaml ignores nothing");
     writeFileSync(join(home, "env.yaml"), [
       "claude_code_initial_model: claude-fable-5-2",
       "claude_code_review_model: claude-fable-5-2",
@@ -256,6 +257,10 @@ test("Shipyard says what a member works on and which models it uses; the machine
     ].join("\n"));
     const machine = machineSettings(home);
     assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100 }, "models and effort are not the machine's to say");
+    assert.deepEqual(ignoredModelSettings(home), [
+      "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
+      "claude_describe_model",
+    ], "the ignored model and effort keys are named, so the member can say so");
 
     const config: MemberConfig = {
       member: { id: "m_1", name: "atlas" }, release: null, configVersion: "v", maxConcurrency: 5,

@@ -1,5 +1,5 @@
 import type { WireEvent } from "../shared/replay-cache.js";
-import { iso, type Platform } from "./platform.js";
+import { iso, type Platform, type Secrets } from "./platform.js";
 
 /**
  * Telling Signal: each fleet member's reading of its Claude account's quota,
@@ -20,15 +20,28 @@ import { iso, type Platform } from "./platform.js";
  * told is the row `TOLD#<memberId>/signal-quota`, written only once Signal has
  * taken the reading, so one it did not take is offered again a minute later.
  *
+ * TAKEN IS WHAT SIGNAL SAYS IT IS. Signal answers 200 to a call whose one
+ * reading it refused (read by a clock more than five minutes ahead of its own,
+ * or more than a day behind), and names the refusal in its answer. So the
+ * answer is read, under the same bound and a size cap, for two things only:
+ * whether anything was refused, and how many readings it counted. A reading
+ * Signal refused is not kept as told, and the log says `refused`.
+ *
  * WHO IT IS OF. A fleet member, by its id, and the name the operator gave it.
  * Shipyard does not know which Claude account a machine is signed in to, and
  * says nothing about it: Signal is where a member is assigned to an account.
  * A name that holds an address is not sent.
  *
- * IT NEVER HOLDS A MEMBER UP. The request is given three seconds and no more,
- * and whatever goes wrong is a log line naming the kind of failure: never the
- * token, the body, the address or what Signal answered. With no address or no
- * token configured, nothing is read, written or sent at all.
+ * IT NEVER HOLDS A MEMBER UP. The request and its answer are given three
+ * seconds between them and no more, and whatever goes wrong is a log line
+ * naming the kind of failure: never the token, the body, the address or what
+ * Signal answered.
+ *
+ * UNCONFIGURED, IT IS QUIET. With no address, nothing is asked of anything.
+ * With an address and no token (how the function stands until the operator
+ * writes one), the secret store is asked for it once in five minutes and no
+ * more, and nothing is read from the table, written or sent. So a token
+ * written to SSM is in use within five minutes of being written.
  */
 
 /** The token Signal made for Shipyard, as the secret store names it: SSM `/shipyard/signal-tell-token`. */
@@ -39,6 +52,10 @@ export const SIGNAL_TELL_TIMEOUT_MS = 3_000;
 export const SIGNAL_RETELL_AFTER_MS = 15 * 60_000;
 /** Signal takes at most this many windows in one reading. */
 export const SIGNAL_MAX_WINDOWS = 8;
+/** A token found missing is not asked for again for this long. */
+export const SIGNAL_TOKEN_ASK_AGAIN_MS = 5 * 60_000;
+/** No more of Signal's answer is read than this: an answer to one reading is a few hundred bytes. */
+export const SIGNAL_MAX_ANSWER_BYTES = 16 * 1024;
 
 const TOLD_ROW = "signal-quota";
 const toldPartition = (memberId: string): string => `TOLD#${memberId}`;
@@ -236,7 +253,7 @@ class TimeoutError extends Error {
  * the process waits on (`AbortSignal.timeout`'s is not), so a request that
  * holds nothing open is still waited out, not dropped.
  */
-async function bounded(ask: (signal: AbortSignal) => Promise<Response>, timeoutMs: number): Promise<Response> {
+async function bounded<T>(ask: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
@@ -257,6 +274,67 @@ async function bounded(ask: (signal: AbortSignal) => Promise<Response>, timeoutM
 }
 
 /**
+ * When each secret store was last found to hold no token. The store's own
+ * memory (`cachedSecrets`) keeps only what it found, so without this a
+ * function with an address and no token would ask SSM on every live reading.
+ * Kept by store, so two platforms in one process do not share it.
+ */
+const tokenMissingAtMs = new WeakMap<Secrets, number>();
+
+/** The token Signal is told with, or "" when there is none; a missing one is asked for once in a while. */
+async function tellToken(p: Platform, nowMs: number): Promise<string> {
+  const missingAtMs = tokenMissingAtMs.get(p.secrets);
+  // A clock that went backwards is no reason not to ask.
+  if (missingAtMs !== undefined && nowMs >= missingAtMs && nowMs - missingAtMs < SIGNAL_TOKEN_ASK_AGAIN_MS) return "";
+  const token = (await p.secrets.get(SIGNAL_TELL_TOKEN))?.trim() ?? "";
+  if (token === "") tokenMissingAtMs.set(p.secrets, nowMs);
+  else tokenMissingAtMs.delete(p.secrets);
+  return token;
+}
+
+/** What Signal's answer is read for: nothing of it is kept or logged. */
+type Answer = "taken" | "refused" | "unread";
+
+/** A count in Signal's answer: a whole number of readings, or none. */
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Whether Signal took the one reading it was sent, by its answer: nothing
+ * refused, and the reading counted as kept, as one it already had (`repeated`)
+ * or as older than one it has (`superseded`). An answer that is no JSON object,
+ * or longer than an answer to one reading could be, is not taken as a yes.
+ */
+async function answerOf(response: Response): Promise<Answer> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return "unread";
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > SIGNAL_MAX_ANSWER_BYTES) {
+      await reader.cancel().catch(() => {});
+      return "unread";
+    }
+    chunks.push(value);
+  }
+  let answer: unknown;
+  try {
+    answer = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return "unread";
+  }
+  if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return "unread";
+  const fields = answer as Record<string, unknown>;
+  const refused = fields["refused"];
+  if (refused !== undefined && !(Array.isArray(refused) && refused.length === 0)) return "refused";
+  return count(fields["readings"]) + count(fields["repeated"]) + count(fields["superseded"]) > 0 ? "taken" : "refused";
+}
+
+/**
  * Tell Signal the live quota reading in a batch of a member's events, if
  * there is one and it is due. Never throws and never takes much longer than
  * `SIGNAL_TELL_TIMEOUT_MS`: the member's post is answered either way.
@@ -269,30 +347,42 @@ export async function tellSignalQuota(p: Platform, member: QuotaMember, events: 
   if (url === null) return;
 
   try {
-    const token = (await p.secrets.get(SIGNAL_TELL_TOKEN))?.trim() ?? "";
+    const nowMs = p.now();
+    const token = await tellToken(p, nowMs);
     if (token === "") return;
 
-    const nowMs = p.now();
     const windows = toldWindows(reading);
     if (!due(await p.table.get(toldPartition(member.id), TOLD_ROW), windows, nowMs)) return;
 
     const body = JSON.stringify(signalQuotaReport(member, reading, nowMs));
-    const response = await bounded((signal) => p.fetch(url, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        "user-agent": "shipyard",
-      },
-      body,
-      // A token is sent where it was configured to go and nowhere a redirect points.
-      redirect: "error",
-      signal,
-    }), SIGNAL_TELL_TIMEOUT_MS);
-    // What Signal answered is never read: only whether it took the reading.
-    await response.body?.cancel().catch(() => {});
-    if (!response.ok) {
-      p.log(`signal tell ${member.id}: HTTP ${response.status}`);
+    // The request and the reading of its answer share the one bound.
+    const told = await bounded(async (signal) => {
+      const response = await p.fetch(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "user-agent": "shipyard",
+        },
+        body,
+        // A token is sent where it was configured to go and nowhere a redirect points.
+        redirect: "error",
+        signal,
+      });
+      if (!response.ok) {
+        // What a failure says is never read.
+        await response.body?.cancel().catch(() => {});
+        return { status: response.status, answer: null };
+      }
+      return { status: response.status, answer: await answerOf(response) };
+    }, SIGNAL_TELL_TIMEOUT_MS);
+    if (told.answer === null) {
+      p.log(`signal tell ${member.id}: HTTP ${told.status}`);
+      return;
+    }
+    if (told.answer !== "taken") {
+      // Not taken, the reading is offered again with the next: a member whose clock is wrong says so every minute.
+      p.log(`signal tell ${member.id}: ${told.answer === "refused" ? "refused" : "answer unread"}`);
       return;
     }
     await p.table.put({

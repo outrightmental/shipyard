@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  SIGNAL_MAX_ANSWER_BYTES,
   SIGNAL_MAX_WINDOWS,
   SIGNAL_RETELL_AFTER_MS,
   SIGNAL_TELL_TIMEOUT_MS,
   SIGNAL_TELL_TOKEN,
+  SIGNAL_TOKEN_ASK_AGAIN_MS,
   freshQuotaReading,
 } from "../src/platform/signal.js";
 import { call, enrollMachine, event, testPlatform, type TestPlatform } from "./platform-helpers.js";
@@ -28,13 +30,16 @@ interface Told {
   body: Record<string, unknown>;
 }
 
+/** What Signal answers a call whose one reading it kept (its costs/quota.mjs). */
+const KEPT = { ok: true, readings: 1, checks: 0, repeated: 0, superseded: 0, unmatched: [], refused: [], dropped: [] };
+
 /** A platform that has somewhere to tell Signal and the token to tell it with. */
 function tellingPlatform(options: { url?: string | null; token?: string | null } = {}): TestPlatform {
   const t = testPlatform();
   t.p.settings.signalTellUrl = options.url === undefined ? TELL_URL : options.url;
   const token = options.token === undefined ? TOKEN : options.token;
   if (token !== null) t.secrets.set(SIGNAL_TELL_TOKEN, token);
-  t.onFetch((url) => (url === TELL_URL ? { ok: true, readings: 1, checks: 0, unmatched: [] } : undefined));
+  t.onFetch((url) => (url === TELL_URL ? KEPT : undefined));
   return t;
 }
 
@@ -283,13 +288,128 @@ test("with no token, or nowhere to tell, nothing is sent, kept or said", async (
   for (const options of [{ token: null }, { token: "   " }, { url: null }, { url: "" }, { url: "http://signal.test/tell/shipyard" }, { url: "not an address" }]) {
     const t = tellingPlatform(options);
     const atlas = await enrollMachine(t, "max-1");
+    let asked = 0;
+    const get = t.p.secrets.get.bind(t.p.secrets);
+    t.p.secrets.get = async (name) => { if (name === SIGNAL_TELL_TOKEN) asked++; return get(name); };
     const res = await post(t, atlas.token, [reading(t, BOTH)]);
     assert.equal(res.status, 200, JSON.stringify(options));
+    // A second reading, a minute on: the token is not asked for again.
+    t.advance(MINUTE);
+    assert.equal((await post(t, atlas.token, [reading(t, BOTH)])).status, 200);
+    assert.equal(asked, "token" in options ? 1 : 0, `asked for the token ${asked} times: ${JSON.stringify(options)}`);
     assert.deepEqual(told(t), [], JSON.stringify(options));
     assert.deepEqual(t.fetched, [], "no request of any kind was made");
     assert.equal(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null);
     assert.deepEqual(t.logs.filter((line) => line.includes("signal")), []);
   }
+});
+
+test("a token that is not there is asked for once in five minutes, and one written is found when it is asked for again", async () => {
+  const t = tellingPlatform({ token: null });
+  const atlas = await enrollMachine(t, "max-1");
+  let asked = 0;
+  const get = t.p.secrets.get.bind(t.p.secrets);
+  t.p.secrets.get = async (name) => { if (name === SIGNAL_TELL_TOKEN) asked++; return get(name); };
+  let read = 0;
+  const tableGet = t.table.get.bind(t.table);
+  t.table.get = async (pk, sk) => { if (pk.startsWith("TOLD#")) read++; return tableGet(pk, sk); };
+
+  await post(t, atlas.token, [reading(t, BOTH)]);
+  assert.equal(asked, 1);
+
+  // The operator writes the token; the function has just been told there is none.
+  t.secrets.set(SIGNAL_TELL_TOKEN, TOKEN);
+  for (let minute = 1; minute < SIGNAL_TOKEN_ASK_AGAIN_MS / MINUTE; minute++) {
+    t.advance(MINUTE);
+    await post(t, atlas.token, [reading(t, BOTH)]);
+  }
+  assert.equal(asked, 1, "a missing token is not asked for with every reading");
+  assert.equal(read, 0, "and nothing is read of what was told");
+  assert.deepEqual(t.fetched, []);
+  assert.deepEqual(t.logs.filter((line) => line.includes("signal")), []);
+
+  t.advance(MINUTE);
+  await post(t, atlas.token, [reading(t, BOTH)]);
+  assert.equal(asked, 2);
+  assert.equal(told(t).length, 1, "five minutes on the token is found and the reading told");
+  assert.equal(told(t)[0]!.headers["authorization"], `Bearer ${TOKEN}`);
+
+  // Found, it is asked for as any secret is: the store's own memory keeps it.
+  t.advance(MINUTE);
+  await post(t, atlas.token, [reading(t, { ...BOTH, five_hour: { usedPercent: 60, resetsAtMs: FIVE_HOUR_RESET } })]);
+  assert.equal(asked, 3);
+  assert.equal(told(t).length, 2);
+});
+
+test("a reading Signal answers 200 to and did not take is not kept as told, and the log says so", async () => {
+  const t = tellingPlatform();
+  const atlas = await enrollMachine(t, "max-1");
+  const answers: unknown[] = [
+    // The member's clock runs fast: Signal refuses the reading and answers 200.
+    { ...KEPT, readings: 0, refused: [{ index: 0, why: "`readAt` is ahead of now: secret-in-an-answer" }] },
+    // Nothing named as refused, and nothing counted either.
+    { ok: true, readings: 0, checks: 0, repeated: 0, superseded: 0, unmatched: [] },
+    { ok: true },
+    { ...KEPT, refused: "secret-in-an-answer" },
+    // No answer Signal makes.
+    new Response("<html>secret-in-an-answer</html>", { status: 200 }),
+    new Response(JSON.stringify(["secret-in-an-answer"]), { status: 200 }),
+    new Response(null, { status: 204 }),
+    new Response(JSON.stringify({ ...KEPT, dropped: "x".repeat(SIGNAL_MAX_ANSWER_BYTES) }), { status: 200 }),
+  ];
+  let n = 0;
+  t.onFetch(() => answers[n++]);
+
+  for (let attempt = 0; attempt < answers.length; attempt++) {
+    const res = await post(t, atlas.token, [reading(t, BOTH)]);
+    assert.equal(res.status, 200);
+    assert.equal(res.body["ok"], true);
+    assert.equal(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null, `answer ${attempt} was kept as told`);
+    t.advance(MINUTE);
+  }
+  assert.equal(told(t).length, answers.length, "a reading Signal did not take is offered again with the next");
+  assert.deepEqual(t.logs.filter((line) => line.startsWith("signal tell")), [
+    `signal tell ${atlas.memberId}: refused`,
+    `signal tell ${atlas.memberId}: refused`,
+    `signal tell ${atlas.memberId}: refused`,
+    `signal tell ${atlas.memberId}: refused`,
+    `signal tell ${atlas.memberId}: answer unread`,
+    `signal tell ${atlas.memberId}: answer unread`,
+    `signal tell ${atlas.memberId}: answer unread`,
+    `signal tell ${atlas.memberId}: answer unread`,
+  ]);
+  const logged = t.logs.join("\n");
+  for (const secret of [TOKEN, "stk_", "Bearer", "signal.test", "/tell/", "secret-in-an-answer", "readAt", "ahead", "max-1"]) {
+    assert.ok(!logged.includes(secret), `the log holds ${secret}`);
+  }
+
+  // A reading Signal already has, or has a newer one than, is one it took.
+  for (const answer of [{ ...KEPT, readings: 0, repeated: 1 }, { ...KEPT, readings: 0, superseded: 1 }]) {
+    await t.table.delete(`TOLD#${atlas.memberId}`, "signal-quota");
+    t.onFetch(() => answer);
+    await post(t, atlas.token, [reading(t, BOTH)]);
+    assert.notEqual(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null);
+    t.advance(MINUTE);
+  }
+});
+
+test("an answer that comes slowly is given the same bound as the request", async () => {
+  const t = tellingPlatform();
+  const atlas = await enrollMachine(t, "max-1");
+  const inner = t.p.fetch;
+  // The headers at once, and a body that never ends.
+  t.p.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input) === TELL_URL
+      ? new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode("{")); } }), { status: 200 })
+      : inner(input, init)) as typeof fetch;
+  const started = Date.now();
+  const res = await post(t, atlas.token, [reading(t, BOTH)]);
+  const took = Date.now() - started;
+  assert.equal(res.status, 200);
+  assert.ok(took >= SIGNAL_TELL_TIMEOUT_MS - 100, `gave up after ${took} ms, before the bound`);
+  assert.ok(took < SIGNAL_TELL_TIMEOUT_MS + 1_000, `held the post ${took} ms`);
+  assert.deepEqual(t.logs.filter((line) => line.startsWith("signal tell")), [`signal tell ${atlas.memberId}: TimeoutError`]);
+  assert.equal(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null);
 });
 
 test("a post with no reading in it asks for no token and reads nothing", async () => {
@@ -340,7 +460,7 @@ test("a Signal that refuses, fails or cannot be reached never fails the member's
   }
 
   // Signal is back: the reading is taken, and kept as told.
-  t.onFetch(() => ({ ok: true }));
+  t.onFetch(() => KEPT);
   await post(t, atlas.token, [reading(t, BOTH)]);
   assert.notEqual(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null);
 });

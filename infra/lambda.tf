@@ -100,7 +100,8 @@ resource "aws_lambda_function" "platform" {
       SHIPYARD_PUBLIC_WS         = "wss://${var.ws_host}"
       SHIPYARD_RELEASE_SHA       = var.release_sha
       # Where Signal is told the fleet's Claude quota readings (src/platform/signal.ts).
-      # With no token in SSM under signal-tell-token, the function sends nothing.
+      # With no token in SSM under signal-tell-token, the function sends nothing,
+      # and asks SSM for one once in five minutes.
       SIGNAL_TELL_URL = var.signal_tell_url
       NODE_OPTIONS    = "--enable-source-maps"
     }

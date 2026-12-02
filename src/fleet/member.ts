@@ -90,7 +90,7 @@ export function ignoredKeysLine(home: string, ignored: readonly string[]): strin
   if (ignored.length === 0) return null;
   return (
     `${join(home, "env.yaml")} sets ${ignored.join(", ")}, which a fleet member ignores: ` +
-    `models, effort, repositories and assignments are set in Shipyard (Repositories, Fleet). Remove them from the file.`
+    `models, effort, repositories and assignments are set in Shipyard (Settings, Repositories, Fleet). Remove them from the file.`
   );
 }
 

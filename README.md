@@ -18,7 +18,7 @@ Underneath is [Shipyard's engine](design/ENGINE.md), which does all of this on o
 │ Dashboard│   ◉ implementing #88 Keep the filter bar in view    │ Fleet member  │
 │ Fleet    │   ○ idle  ○ idle                                    │ offline       │
 │ Repos    │ BOREALIS 0/3 ● CLAUDE LIMIT  waiting 1h 35m …       │  cirrus       │
-│          │   ○ idle  ○ idle  ○ idle                            │               │
+│ Settings │   ○ idle  ○ idle  ○ idle                            │               │
 │          │ CIRRUS   offline · last heard from 42m ago          │ Unassigned    │
 │          │                                                     │ repository    │
 │          │ ATLAS-API 4   2 queued · 2 waiting                  │  acme/orphan  │
@@ -32,6 +32,7 @@ Underneath is [Shipyard's engine](design/ENGINE.md), which does all of this on o
 - **Dashboard** is the engine's own, as it is drawn — [the field and the inbox](design/DASHBOARD.md) — for the whole fleet. Work that is burning is at the top, **grouped by the fleet member burning it**, with that member's own Claude usage in its heading, and how its machine is doing along the heading's right-hand end. Everything else is below, grouped by repository.
 - **Fleet** is the machines: which are online, the commit each runs, its Claude usage, how many cylinders it has, how its machine is doing, what it is assigned.
 - **Repositories** is where Shipyard is connected to GitHub and where work is given out: subscribe to a repository, and assign it to a fleet member.
+- **Settings** is how Shipyard runs, platform-wide: the engine defaults — the model and effort for each development phase — that every repository uses unless its own settings on Repositories say otherwise.
 - **The inbox**, down the right-hand edge, is everything waiting on a person: a PR to approve, and whatever is stopping work across the fleet.
 
 The menu down the left folds to its icons.
@@ -124,7 +125,7 @@ A fleet member is Shipyard's engine pool with its orders coming from the platfor
 | --- | --- |
 | Its enrollment and token | `~/.shipyard/` (`SHIPYARD_HOME`) |
 | Its log | `~/.shipyard/fleet.log` (Linux: `journalctl --user -u shipyard-fleet -f`) |
-| Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard's engine defaults and each repository's settings, and a key for them in this file is ignored with a line in the member's log. |
+| Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard (**Settings → Engine defaults**, and each repository's own settings), and a key for them in this file is ignored with a line in the member's log. |
 | Its checkouts and scratch | `~/.shipyard/checkouts` and `~/.shipyard/tmp`, whatever `SHIPYARD_HOME` says. A machine that kept them in the engine's old home directory, `~/.yoke/`, has them moved there the first time it starts. |
 | Run it by hand | `npm run fleet` |
 | Enroll it again | `npm run enroll -- --code <a new code>`: it stays the member it was, with its name and its repositories |

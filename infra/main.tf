@@ -85,6 +85,12 @@ variable "auth_host" {
   default     = "auth.shipyard.outright.io"
 }
 
+variable "signal_tell_url" {
+  description = "Where the function tells Signal each fleet member's reading of its Claude account's quota (src/platform/signal.ts). Empty to tell it nothing. The token that goes with it is never here: the operator writes it to SSM as a SecureString, /shipyard/signal-tell-token."
+  type        = string
+  default     = "https://signal.outright.io/tell/shipyard"
+}
+
 variable "release_sha" {
   description = "The commit this deploy carries, stamped into the function's environment (the deploy workflow sets it). Fleet members bring themselves to it."
   type        = string

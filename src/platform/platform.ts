@@ -13,7 +13,7 @@ export interface Platform {
   table: Table;
   sockets: Sockets;
   secrets: Secrets;
-  /** For GitHub's API and Cognito's key set. */
+  /** For GitHub's API, Cognito's key set and the telling of Signal. */
   fetch: typeof fetch;
   /** Epoch millis. */
   now(): number;
@@ -32,6 +32,12 @@ export interface PlatformSettings {
   publicUrl: string;
   /** wss://ws.shipyard.outright.io */
   publicWs: string;
+  /**
+   * Where Signal is told each member's reading of its Claude account's quota
+   * (signal.ts): https://signal.outright.io/tell/shipyard. Null when the
+   * function is given none, and then nothing is told.
+   */
+  signalTellUrl: string | null;
 }
 
 /** The open sockets, as the platform pushes to them. */
@@ -40,7 +46,7 @@ export interface Sockets {
   post(connectionId: string, message: unknown): Promise<boolean>;
 }
 
-/** The secrets the platform keeps out of its table: the GitHub App's credentials. */
+/** The secrets the platform keeps out of its table: the GitHub App's credentials, and the token Signal made for it. */
 export interface Secrets {
   get(name: string): Promise<string | null>;
   put(name: string, value: string): Promise<void>;

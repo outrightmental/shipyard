@@ -55,7 +55,7 @@ export async function startLocalPlatform(options: LocalPlatformOptions = {}): Pr
   const sockets = new Map<string, WebSocket>();
   const log = options.log ?? (() => undefined);
 
-  const settings = { release: commitOf(options.release ?? null), publicUrl: "", publicWs: "" };
+  const settings = { release: commitOf(options.release ?? null), publicUrl: "", publicWs: "", signalTellUrl: null };
   const p: Platform = {
     table,
     sockets: {

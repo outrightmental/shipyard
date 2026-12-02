@@ -146,6 +146,7 @@ The platform is serverless, and one Terraform root:
 | Its state | one DynamoDB table |
 | Sign-in | a Cognito user pool nobody can sign up to |
 | The GitHub App's key | SSM, written when you connect GitHub; never in the table or the repository |
+| The fleet's Claude quota | told to Signal as each member reads it, when the token Signal made for Shipyard is in SSM as `/shipyard/signal-tell-token`; with no token, nothing is sent |
 
 Three Terraform roots, all in the studio's shared state bucket:
 

@@ -8,6 +8,8 @@
 #   CONN          <connectionId>      an open WebSocket: a console's or a fleet member's (ttl)
 #   CACHE#<id>    <cache key>         a fleet member's replayable events: what a console opened
 #                                     now is brought up to date with (src/shared/replay-cache.ts)
+#   TOLD#<id>     signal-quota        what Signal was last told of a fleet member's Claude quota, and
+#                                     when: each window's whole percent and reset (src/platform/signal.ts)
 #
 # TTL on `ttl` (spent codes and stale connection rows leave by themselves),
 # point-in-time recovery as a floor under an accident.

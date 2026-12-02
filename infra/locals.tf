@@ -11,6 +11,8 @@ locals {
   # The GitHub App's credentials (its private key, webhook secret and client
   # secret), written by the function when the operator connects GitHub in the
   # console. Never in the table, never in this state.
+  # The token Signal made for Shipyard is kept here too, by the operator's
+  # hand: signal-tell-token (src/platform/signal.ts).
   ssm_prefix = "/shipyard/"
 
   zone_name = "outright.io"

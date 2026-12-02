@@ -238,12 +238,16 @@ test("a member is told what to be: a pool, and no repositories until it is assig
   assert.equal(await waitUntilOnline({ platformUrl: h.platform.url, token: readToken(h.home, {})!, timeoutMs: 2_000, everyMs: 50 }), true);
 });
 
-test("Shipyard says what a member works on; the machine says only how its own engines run", () => {
+test("Shipyard says what a member works on and which models it uses; the machine says only how its own engines run", () => {
   const home = mkdtempSync(join(os.tmpdir(), "shipyard-env-"));
   try {
     assert.deepEqual(machineSettings(home), {}, "no env.yaml is no settings");
     writeFileSync(join(home, "env.yaml"), [
       "claude_code_initial_model: claude-fable-5-2",
+      "claude_code_review_model: claude-fable-5-2",
+      "claude_code_initial_effort: max",
+      "claude_code_review_effort: max",
+      "claude_describe_model: claude-fable-5-2",
       "claude_timeout_seconds: 7200",
       "dashboard_port: 3100",
       "max_concurrency: 12",
@@ -251,7 +255,7 @@ test("Shipyard says what a member works on; the machine says only how its own en
       "projects: [{ github_repository: acme/sneaky }]",
     ].join("\n"));
     const machine = machineSettings(home);
-    assert.deepEqual(machine, { claude_code_initial_model: "claude-fable-5-2", claude_timeout_seconds: 7200, dashboard_port: 3100 });
+    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100 }, "models and effort are not the machine's to say");
 
     const config: MemberConfig = {
       member: { id: "m_1", name: "atlas" }, release: null, configVersion: "v", maxConcurrency: 5,
@@ -259,7 +263,7 @@ test("Shipyard says what a member works on; the machine says only how its own en
       engineDefaults: {}, github: { ready: true }, git: null, wsUrl: "",
     };
     assert.deepEqual(envConfigOf(config, machine), {
-      claude_code_initial_model: "claude-fable-5-2", claude_timeout_seconds: 7200, dashboard_port: 3100,
+      claude_timeout_seconds: 7200, dashboard_port: 3100,
       max_concurrency: 5, dashboard_title: "atlas", github_tokens: [],
       projects: [
         { github_repository: "acme/widgets", max_concurrency: 2, focus_mode: true },
@@ -267,7 +271,7 @@ test("Shipyard says what a member works on; the machine says only how its own en
       ],
     });
 
-    // Platform engine defaults are applied below machine settings; machine wins when both set the same field.
+    // Models and effort come from the platform's engine defaults, under each repository's own settings.
     const configWithDefaults: MemberConfig = {
       ...config,
       engineDefaults: { initialModel: "claude-sonnet-5-5", reviewModel: "claude-opus-5-5", initialEffort: "xhigh", reviewEffort: "medium", describeModel: "claude-haiku-5-5" },
@@ -276,9 +280,9 @@ test("Shipyard says what a member works on; the machine says only how its own en
         { repo: "acme/gadgets", initialModel: "claude-haiku-5-5", reviewEffort: "low" },
       ],
     };
+    // The env.yaml above names other models and effort; the platform's are the ones used.
     const withDefaults = envConfigOf(configWithDefaults, machine);
-    // Machine's claude_code_initial_model overrides the platform default.
-    assert.equal(withDefaults.claude_code_initial_model, "claude-fable-5-2", "machine wins over platform default");
+    assert.equal(withDefaults.claude_code_initial_model, "claude-sonnet-5-5", "platform default, not env.yaml");
     assert.equal(withDefaults.claude_code_review_model, "claude-opus-5-5", "platform default set");
     assert.equal(withDefaults.claude_code_initial_effort, "xhigh", "platform default set");
     assert.equal(withDefaults.claude_code_review_effort, "medium", "platform default set");

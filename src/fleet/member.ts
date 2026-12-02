@@ -33,17 +33,21 @@ export const NOTE_CLAUDE = "CLAUDE_AUTH";
 /** How long a member that cannot update itself waits before it looks again. */
 const UPDATE_RETRY_MS = 10 * 60_000;
 
-/** What of env.yaml a machine may still say for itself: how its own engines run, never what they work on. */
+/**
+ * What of env.yaml a machine may still say for itself: how long its runs take,
+ * how much disk it keeps, its dashboard's port. Never what it works on, and
+ * never which models or effort its engines use: those are set from Shipyard
+ * (Settings → Engine defaults, and each repository's own settings), and a
+ * model or effort key in env.yaml is ignored.
+ */
 const MACHINE_KEYS = [
-  "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
-  "claude_describe_model", "claude_timeout_seconds", "cycle_minimum_seconds", "checkout_retention_hours",
+  "claude_timeout_seconds", "cycle_minimum_seconds", "checkout_retention_hours",
   "min_free_disk_gb", "dashboard_port", "anthropic_usage_token", "github_api_base_url", "github_api_version",
 ] as const;
 
 /**
- * The machine's own settings, from `<home>/env.yaml` when there is one: the
- * models its engines use, how long a run may take, how much disk to keep
- * free. Everything about what the member works on comes from Shipyard, and a
+ * The machine's own settings, from `<home>/env.yaml` when there is one: how
+ * long a run may take, how much disk to keep free. Everything about what the member works on comes from Shipyard, and a
  * key that says otherwise here is left out.
  */
 export function machineSettings(home: string): Partial<EnvConfig> {
@@ -83,10 +87,12 @@ export function projectOf(repo: MemberConfig["repos"][number]): ProjectEnvConfig
 
 /**
  * What a member's configuration is as the configuration Shipyard's engine pool
- * reads: Shipyard's word on the pool's size and the repositories, the
- * machine's own on how its engines run.
+ * reads: Shipyard's word on the pool's size, the repositories and the models
+ * and effort its engines use; the machine's own on how long runs may take and
+ * how much disk to keep.
  *
- * Priority (highest wins): per-repo RepoSettings → machine env.yaml → platform engineDefaults → hard defaults.
+ * Model and effort priority (highest wins): per-repo RepoSettings → platform
+ * engineDefaults → hard defaults. A machine's env.yaml has no say in them.
  */
 export function envConfigOf(config: MemberConfig, machine: Partial<EnvConfig>): EnvConfig {
   const engineDefaults = config.engineDefaults ?? {};

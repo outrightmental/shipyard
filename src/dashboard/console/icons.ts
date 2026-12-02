@@ -20,6 +20,8 @@ export const icons = {
    * can fill them.
    */
   override: () => icon(svg`<path d="M2.4 4.4h2.6M8.2 4.4h5.4M2.4 11.6h6.6M12.2 11.6h1.4"/><circle class="console-override-knob" cx="6.6" cy="4.4" r="1.6"/><circle class="console-override-knob" cx="10.6" cy="11.6" r="1.6"/>`),
+  /** Settings: sliders. */
+  settings: () => icon(svg`<circle cx="5.4" cy="4" r="1.5"/><circle cx="10.6" cy="8" r="1.5"/><circle cx="7" cy="12" r="1.5"/><path d="M2.4 4h1.5M6.9 4h6.7M2.4 8h6.7M12.1 8h1.5M2.4 12h3.1M8.5 12h5.1"/>`),
   chevronLeft: () => icon(svg`<path d="M9.8 3.6 5.4 8l4.4 4.4"/>`),
   chevronRight: () => icon(svg`<path d="M6.2 3.6 10.6 8l-4.4 4.4"/>`),
   signOut: () => icon(svg`<path d="M6.4 2.6H3.6a1 1 0 0 0-1 1v8.8a1 1 0 0 0 1 1h2.8M10.2 5.2 13 8l-2.8 2.8M13 8H6.4"/>`),

@@ -1,7 +1,8 @@
 import { LitElement, html, nothing } from 'lit';
-import type { AvailableRepo, EngineDefaults, GitHubStatus, RepoSettings, SubscribedRepo } from '../../shared/protocol.js';
+import type { AvailableRepo, GitHubStatus, RepoSettings, SubscribedRepo } from '../../shared/protocol.js';
 import { formatClockTime } from '../shared/format.js';
 import { errorLine, type Api } from './api.js';
+import { effortSelect, modelInput } from './engine-fields.js';
 import type { ConsoleView, FleetStore } from './fleet-store.js';
 import { icons } from './icons.js';
 import {
@@ -113,8 +114,6 @@ interface Drawn {
   github: GitHubStatus;
   repos: readonly SubscribedRepo[];
   members: readonly MemberName[];
-  /** Platform-wide engine defaults; empty when drawn from kept state. */
-  engineDefaults: EngineDefaults;
   /** The store has read the fleet: this is how things are, not how they were. */
   settled: boolean;
 }
@@ -237,9 +236,9 @@ export class ShipyardRepos extends LitElement {
 
   private _drawn(): Drawn | null {
     const view = this._view;
-    if (view?.loaded) return { github: view.github, repos: view.repos, members: view.members, settled: true, engineDefaults: view.engineDefaults };
+    if (view?.loaded) return { github: view.github, repos: view.repos, members: view.members, settled: true };
     const kept = this._kept;
-    return kept ? { github: kept.github, repos: kept.repos, members: kept.members, settled: false, engineDefaults: {} } : null;
+    return kept ? { github: kept.github, repos: kept.repos, members: kept.members, settled: false } : null;
   }
 
   /**
@@ -377,28 +376,6 @@ export class ShipyardRepos extends LitElement {
       </section>`;
   }
 
-  // ── Engine defaults ─────────────────────────────────────────────────────────
-
-  private _engineDefaultsCard(drawn: Drawn) {
-    const off = !drawn.settled;
-    const busy = this._busy === 'engine-defaults' || off;
-    const d = drawn.engineDefaults;
-    return html`
-      <section class="console-card" aria-label="Engine defaults">
-        <header class="console-card-head"><h2>Engine defaults</h2></header>
-        <p class="console-note">
-          Platform-wide model and effort for each development phase. Per-repository settings override these.
-        </p>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem">
-          ${this._modelInput('Initial model', d.initialModel, (v) => this._saveEngineDefaults(drawn, 'initialModel', v), busy)}
-          ${this._modelInput('Review model', d.reviewModel, (v) => this._saveEngineDefaults(drawn, 'reviewModel', v), busy)}
-          ${this._effortSelect('Initial effort', d.initialEffort, (v) => this._saveEngineDefaults(drawn, 'initialEffort', v), busy)}
-          ${this._effortSelect('Review effort', d.reviewEffort, (v) => this._saveEngineDefaults(drawn, 'reviewEffort', v), busy)}
-          ${this._modelInput('Describe model', d.describeModel, (v) => this._saveEngineDefaults(drawn, 'describeModel', v), busy)}
-        </div>
-      </section>`;
-  }
-
   // ── Repositories ───────────────────────────────────────────────────────────
 
   private _path(repo: string): string {
@@ -440,42 +417,6 @@ export class ShipyardRepos extends LitElement {
     void this._run(`repo:${row.repo}`, () => this.api!.put(this._path(row.repo), { settings: withoutEngineOverrides(row.subscribed?.settings) }));
   }
 
-  private _saveEngineDefaults(drawn: Drawn, field: keyof EngineDefaults, value: string | undefined) {
-    const next: Record<string, unknown> = { ...drawn.engineDefaults };
-    if (value !== undefined && value !== '') next[field] = value;
-    else delete next[field];
-    void this._run('engine-defaults', () => this.api!.put('/engine-defaults', next));
-  }
-
-  private _modelInput(label: string, value: string | undefined, onChange: (v: string | undefined) => void, busy: boolean) {
-    return html`
-      <label class="console-field">
-        <span>${label}</span>
-        <input
-          class="console-input" type="text" placeholder="platform default" autocomplete="off" spellcheck="false"
-          ?disabled=${busy}
-          .value=${value ?? ''}
-          @change=${(e: Event) => { const v = (e.target as HTMLInputElement).value.trim(); onChange(v || undefined); }}
-        >
-      </label>`;
-  }
-
-  private _effortSelect(label: string, value: string | undefined, onChange: (v: string | undefined) => void, busy: boolean) {
-    return html`
-      <label class="console-field">
-        <span>${label}</span>
-        <select
-          class="console-input"
-          ?disabled=${busy}
-          .value=${value ?? ''}
-          @change=${(e: Event) => { const v = (e.target as HTMLSelectElement).value; onChange(v || undefined); }}
-        >
-          <option value="">platform default</option>
-          ${['low', 'medium', 'high', 'xhigh', 'max'].map((e) => html`<option value="${e}" ?selected=${value === e}>${e}</option>`)}
-        </select>
-      </label>`;
-  }
-
   private _row(row: RepoRow, drawn: Drawn) {
     const { subscribed, available } = row;
     const { members } = drawn;
@@ -515,11 +456,11 @@ export class ShipyardRepos extends LitElement {
             : nothing}
           ${expanded ? html`
             <div class="console-repo-settings" style="margin-top:0.5rem;display:grid;grid-template-columns:1fr 1fr;gap:0.5rem">
-              ${this._modelInput('Initial model', s.initialModel, (v) => this._saveRepoSettings(row, 'initialModel', v), busy)}
-              ${this._modelInput('Review model', s.reviewModel, (v) => this._saveRepoSettings(row, 'reviewModel', v), busy)}
-              ${this._effortSelect('Initial effort', s.initialEffort, (v) => this._saveRepoSettings(row, 'initialEffort', v), busy)}
-              ${this._effortSelect('Review effort', s.reviewEffort, (v) => this._saveRepoSettings(row, 'reviewEffort', v), busy)}
-              ${this._modelInput('Describe model', s.describeModel, (v) => this._saveRepoSettings(row, 'describeModel', v), busy)}
+              ${modelInput('Initial model', s.initialModel, (v) => this._saveRepoSettings(row, 'initialModel', v), busy)}
+              ${modelInput('Review model', s.reviewModel, (v) => this._saveRepoSettings(row, 'reviewModel', v), busy)}
+              ${effortSelect('Initial effort', s.initialEffort, (v) => this._saveRepoSettings(row, 'initialEffort', v), busy)}
+              ${effortSelect('Review effort', s.reviewEffort, (v) => this._saveRepoSettings(row, 'reviewEffort', v), busy)}
+              ${modelInput('Describe model', s.describeModel, (v) => this._saveRepoSettings(row, 'describeModel', v), busy)}
               ${overridden
                 ? html`<div style="grid-column:1 / -1">
                     <button class="console-link console-reset" type="button" ?disabled=${busy} @click=${() => this._resetRepoSettings(row)}>Reset to default</button>
@@ -634,7 +575,6 @@ export class ShipyardRepos extends LitElement {
           : nothing}
         ${this._error ? html`<p class="console-banner" role="alert">${this._error}</p>` : nothing}
         ${this._github(drawn)}
-        ${this._engineDefaultsCard(drawn)}
         ${drawn.github.connected ? this._repositories(drawn) : nothing}
       </div>`;
   }

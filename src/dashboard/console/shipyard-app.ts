@@ -9,14 +9,16 @@ import type { ConsoleView, FleetStore } from './fleet-store.js';
 import { icons } from './icons.js';
 import { browserStorage, forgetKeptRepositories } from './kept-repositories.js';
 import './repos-page.js';
+import './settings-page.js';
 
 /** The console's pages, by the name each goes by in the address (`#/fleet`). */
-export type Page = 'dashboard' | 'fleet' | 'repositories';
+export type Page = 'dashboard' | 'fleet' | 'repositories' | 'settings';
 
 const PAGES: ReadonlyArray<{ id: Page; label: string; hint: string; icon: keyof typeof icons }> = [
   { id: 'dashboard', label: 'Dashboard', hint: 'Everything the fleet is working on', icon: 'dashboard' },
   { id: 'fleet', label: 'Fleet', hint: 'The machines that host coding agents', icon: 'fleet' },
   { id: 'repositories', label: 'Repositories', hint: 'What Shipyard is subscribed to, and who works each', icon: 'repositories' },
+  { id: 'settings', label: 'Settings', hint: 'How Shipyard runs, platform-wide', icon: 'settings' },
 ];
 
 /** Whether the menu is folded to its icons, kept for this browser. */
@@ -30,7 +32,7 @@ export function pageOf(hash: string): Page {
 
 /** How many notices each page's item in the menu counts: where each is put right. */
 export function noticeCounts(notices: readonly FleetNotice[]): Record<Page, number> {
-  const counts: Record<Page, number> = { dashboard: 0, fleet: 0, repositories: 0 };
+  const counts: Record<Page, number> = { dashboard: 0, fleet: 0, repositories: 0, settings: 0 };
   for (const notice of notices) {
     switch (notice.kind) {
       case 'no-fleet':
@@ -52,7 +54,8 @@ export function noticeCounts(notices: readonly FleetNotice[]): Record<Page, numb
  * The dashboard is Shipyard's, unchanged in how it is drawn — the field, and the
  * inbox down its right-hand edge — for the whole fleet at once. Fleet and
  * Repositories are where the fleet is set up: which machines there are, which
- * repositories Shipyard is subscribed to, and who works each.
+ * repositories Shipyard is subscribed to, and who works each. Settings is how
+ * Shipyard runs, platform-wide.
  */
 export class ShipyardApp extends LitElement {
   static override properties = {
@@ -168,6 +171,8 @@ export class ShipyardApp extends LitElement {
         return html`<shipyard-fleet class="console-page" .store=${this.store} .api=${this.api}></shipyard-fleet>`;
       case 'repositories':
         return html`<shipyard-repos class="console-page" .store=${this.store} .api=${this.api}></shipyard-repos>`;
+      case 'settings':
+        return html`<shipyard-settings class="console-page" .store=${this.store} .api=${this.api}></shipyard-settings>`;
       default:
         return html`<div class="console-page console-dashboard"><shipyard-dashboard .store=${this.store}></shipyard-dashboard></div>`;
     }

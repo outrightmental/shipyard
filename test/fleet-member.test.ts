@@ -9,7 +9,7 @@ import { EventEmitter, type DashboardEvent } from "../src/event-emitter.js";
 import { enrollMachine, EnrollRefused, waitUntilOnline } from "../src/fleet/enroll.js";
 import { GitHubTokenKeeper, RENEW_WITH_LESS_THAN_MS } from "../src/fleet/github-token.js";
 import { hostInfo, readEnrollment, readToken } from "../src/fleet/machine.js";
-import { diffRepos, envConfigOf, FleetMember, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, type FleetHooks } from "../src/fleet/member.js";
+import { diffRepos, envConfigOf, FleetMember, ignoredKeysLine, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, readMachineEnv, type FleetHooks } from "../src/fleet/member.js";
 import { installService, launchdPlist, systemdUnit, windowsServiceCommand, windowsServiceScript } from "../src/fleet/service.js";
 import { availableFromVmStat, cpuUse, LoopLag, SystemMonitor, type CoreTimes, type SystemProbe } from "../src/fleet/system-monitor.js";
 import { fastForwardTo, needsUpdate, RESTART_EXIT_CODE, type GitRunner, type UpdateResult } from "../src/fleet/update.js";
@@ -238,12 +238,17 @@ test("a member is told what to be: a pool, and no repositories until it is assig
   assert.equal(await waitUntilOnline({ platformUrl: h.platform.url, token: readToken(h.home, {})!, timeoutMs: 2_000, everyMs: 50 }), true);
 });
 
-test("Shipyard says what a member works on; the machine says only how its own engines run", () => {
+test("Shipyard says what a member works on and which models it uses; the machine says only how its own engines run", () => {
   const home = mkdtempSync(join(os.tmpdir(), "shipyard-env-"));
   try {
     assert.deepEqual(machineSettings(home), {}, "no env.yaml is no settings");
+    assert.deepEqual(readMachineEnv(home), { settings: {}, ignored: [] });
     writeFileSync(join(home, "env.yaml"), [
       "claude_code_initial_model: claude-fable-5-2",
+      "claude_code_review_model: claude-fable-5-2",
+      "claude_code_initial_effort: low",
+      "claude_code_review_effort: low",
+      "claude_describe_model: claude-fable-5-2",
       "claude_timeout_seconds: 7200",
       "dashboard_port: 3100",
       "max_concurrency: 12",
@@ -251,7 +256,14 @@ test("Shipyard says what a member works on; the machine says only how its own en
       "projects: [{ github_repository: acme/sneaky }]",
     ].join("\n"));
     const machine = machineSettings(home);
-    assert.deepEqual(machine, { claude_code_initial_model: "claude-fable-5-2", claude_timeout_seconds: 7200, dashboard_port: 3100 });
+    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100 }, "models, effort, the pool and repositories are left out");
+    assert.deepEqual(readMachineEnv(home).ignored, [
+      "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
+      "claude_describe_model", "max_concurrency", "github_tokens", "projects",
+    ]);
+    const line = ignoredKeysLine(home, readMachineEnv(home).ignored);
+    assert.ok(line?.includes("claude_code_initial_model") && line.includes("projects") && line.includes("ignores"), line ?? "no line");
+    assert.equal(ignoredKeysLine(home, []), null, "nothing ignored is nothing to say");
 
     const config: MemberConfig = {
       member: { id: "m_1", name: "atlas" }, release: null, configVersion: "v", maxConcurrency: 5,
@@ -259,15 +271,19 @@ test("Shipyard says what a member works on; the machine says only how its own en
       engineDefaults: {}, github: { ready: true }, git: null, wsUrl: "",
     };
     assert.deepEqual(envConfigOf(config, machine), {
-      claude_code_initial_model: "claude-fable-5-2", claude_timeout_seconds: 7200, dashboard_port: 3100,
+      claude_timeout_seconds: 7200, dashboard_port: 3100,
       max_concurrency: 5, dashboard_title: "atlas", github_tokens: [],
       projects: [
         { github_repository: "acme/widgets", max_concurrency: 2, focus_mode: true },
         { github_repository: "acme/gadgets", github_project_number: 4, reviewers: ["alice"] },
       ],
     });
+    // Even handed a model directly, envConfigOf keeps only what a machine may say.
+    const handed = envConfigOf(config, { ...machine, claude_code_initial_model: "claude-fable-5-2", claude_code_review_effort: "low" });
+    assert.equal(handed.claude_code_initial_model, undefined, "a machine names no model");
+    assert.equal(handed.claude_code_review_effort, undefined, "a machine sets no effort");
 
-    // Platform engine defaults are applied below machine settings; machine wins when both set the same field.
+    // Model and effort: per-repo settings over platform engine defaults over hard defaults.
     const configWithDefaults: MemberConfig = {
       ...config,
       engineDefaults: { initialModel: "claude-sonnet-5-5", reviewModel: "claude-opus-5-5", initialEffort: "xhigh", reviewEffort: "medium", describeModel: "claude-haiku-5-5" },
@@ -276,13 +292,13 @@ test("Shipyard says what a member works on; the machine says only how its own en
         { repo: "acme/gadgets", initialModel: "claude-haiku-5-5", reviewEffort: "low" },
       ],
     };
-    const withDefaults = envConfigOf(configWithDefaults, machine);
-    // Machine's claude_code_initial_model overrides the platform default.
-    assert.equal(withDefaults.claude_code_initial_model, "claude-fable-5-2", "machine wins over platform default");
+    const withDefaults = envConfigOf(configWithDefaults, readMachineEnv(home).settings);
+    assert.equal(withDefaults.claude_code_initial_model, "claude-sonnet-5-5", "the platform default, not the machine's env.yaml");
     assert.equal(withDefaults.claude_code_review_model, "claude-opus-5-5", "platform default set");
     assert.equal(withDefaults.claude_code_initial_effort, "xhigh", "platform default set");
     assert.equal(withDefaults.claude_code_review_effort, "medium", "platform default set");
     assert.equal(withDefaults.claude_describe_model, "claude-haiku-5-5", "platform default set");
+    assert.equal(withDefaults.claude_timeout_seconds, 7200, "the machine still says how long a run may take");
     // Per-repo overrides are in projects.
     const gadgets = withDefaults.projects.find((p) => p.github_repository === "acme/gadgets");
     assert.equal(gadgets?.claude_code_initial_model, "claude-haiku-5-5", "per-repo initial model");

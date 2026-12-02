@@ -19,6 +19,7 @@ import {
 } from "../src/dashboard/console/kept-repositories.js";
 import { AvailableList, repoRows } from "../src/dashboard/console/repos-page.js";
 import { noticeCounts, pageOf } from "../src/dashboard/console/shipyard-app.js";
+import { EFFORTS, withEngineDefault } from "../src/dashboard/console/engine-fields.js";
 import { hitTest, layoutField, type HeaderNode } from "../src/dashboard/field/layout.js";
 import { fieldModel } from "../src/dashboard/field/model.js";
 import { buildInbox, inspect } from "../src/dashboard/shared/inbox.js";
@@ -683,6 +684,7 @@ test("an address names a page, and anything else is the dashboard", () => {
   assert.equal(pageOf("#/"), "dashboard");
   assert.equal(pageOf("#/fleet"), "fleet");
   assert.equal(pageOf("#/repositories?x=1"), "repositories");
+  assert.equal(pageOf("#/settings"), "settings");
   assert.equal(pageOf("#/nonsense"), "dashboard");
   // The tokens a sign-in hands back are not a page.
   assert.equal(pageOf("#state=abc&id_token=x"), "dashboard");
@@ -697,7 +699,18 @@ test("the menu counts each notice on the page where it is put right", () => {
     { kind: "member-offline", memberId: "m_b", name: "borealis", repos: ["acme/b"], lastSeenAt: null },
     { kind: "member-note", memberId: "m_b", name: "borealis", code: "X", message: "y" },
   ]);
-  assert.deepEqual(counts, { dashboard: 0, fleet: 3, repositories: 3 });
+  assert.deepEqual(counts, { dashboard: 0, fleet: 3, repositories: 3, settings: 0 });
+});
+
+test("an engine default is set by the one field changed, and unset when it is emptied", () => {
+  const defaults = { initialModel: "claude-opus-5-5", reviewEffort: "high" };
+  assert.deepEqual(withEngineDefault(defaults, "reviewModel", "claude-sonnet-5-5"),
+    { initialModel: "claude-opus-5-5", reviewEffort: "high", reviewModel: "claude-sonnet-5-5" });
+  assert.deepEqual(withEngineDefault(defaults, "initialModel", undefined), { reviewEffort: "high" });
+  assert.deepEqual(withEngineDefault(defaults, "reviewEffort", ""), { initialModel: "claude-opus-5-5" });
+  // What it was made from is left as it was.
+  assert.deepEqual(defaults, { initialModel: "claude-opus-5-5", reviewEffort: "high" });
+  assert.deepEqual([...EFFORTS], ["low", "medium", "high", "xhigh", "max"]);
 });
 
 test("the repositories listed are the ones the app can see and the ones subscribed to, subscribed first", () => {

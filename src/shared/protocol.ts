@@ -149,7 +149,7 @@ export interface MemberConfig {
   configVersion: string;
   maxConcurrency: number;
   repos: Array<{ repo: string } & RepoSettings>;
-  /** Platform-wide engine defaults; per-repo settings override these, machine settings override those. */
+  /** Platform-wide engine defaults; per-repo settings override these. A fleet member's own env.yaml has no say in them. */
   engineDefaults: EngineDefaults;
   /** Whether Shipyard can mint this member a GitHub token at all. */
   github: { ready: boolean };

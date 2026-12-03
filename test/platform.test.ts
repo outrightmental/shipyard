@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { createHmac, createSign, createVerify, generateKeyPairSync } from "node:crypto";
 import { appJwt, LEGACY_SECRET_NAME, secretNameFor } from "../src/platform/github-app.js";
 import { cachedSecrets, type Secrets } from "../src/platform/platform.js";
-import { createJwtVerifier } from "../src/platform/jwt.js";
 import { cachedEvents } from "../src/platform/relay.js";
 import { readRepositoryLifecycle, unassignedRepos } from "../src/platform/tick.js";
 import { fleetNotices } from "../src/shared/notices.js";
@@ -999,42 +998,6 @@ test("with GitHub not connected the platform reads nothing, and says so without 
   assert.equal(res.status, 200);
   assert.deepEqual(res.body["read"], []);
   assert.equal(t.fetched.length, 0);
-});
-
-// ── Cognito id tokens ────────────────────────────────────────────────────────
-
-test("a console's token is taken only if the user pool signed it, for this client, as an id token, and it has not expired", async () => {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "key-1", alg: "RS256", use: "sig" };
-  const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_test";
-  const nowMs = Date.parse("2026-11-15T12:00:00Z");
-  const verify = createJwtVerifier({ issuer, audience: "client-1", jwks: { keys: [jwk as never] }, now: () => nowMs });
-
-  const sign = (claims: Record<string, unknown>, options: { kid?: string; key?: typeof privateKey } = {}) => {
-    const header = Buffer.from(JSON.stringify({ alg: "RS256", kid: options.kid ?? "key-1" })).toString("base64url");
-    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
-    const signer = createSign("RSA-SHA256");
-    signer.update(`${header}.${payload}`);
-    return `${header}.${payload}.${signer.sign(options.key ?? privateKey).toString("base64url")}`;
-  };
-  const good = { iss: issuer, aud: "client-1", token_use: "id", exp: nowMs / 1000 + 600, sub: "user-1", email: "operator@example.com" };
-
-  assert.deepEqual(await verify(sign(good)), { sub: "user-1", email: "operator@example.com" });
-
-  const refused = async (token: string, code: string) => {
-    await assert.rejects(verify(token), (error: { code?: string }) => error.code === code, code);
-  };
-  await refused("not.a.token", "JWT_MALFORMED");
-  await refused("nonsense", "JWT_MALFORMED");
-  await refused(sign({ ...good, exp: nowMs / 1000 - 600 }), "JWT_EXPIRED");
-  await refused(sign({ ...good, aud: "another-client" }), "JWT_AUDIENCE");
-  await refused(sign({ ...good, iss: "https://example.com" }), "JWT_ISSUER");
-  await refused(sign({ ...good, token_use: "access" }), "JWT_USE");
-  await refused(sign(good, { kid: "key-2" }), "JWT_KEY");
-  await refused(sign(good, { key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey }), "JWT_SIGNATURE");
-  // The claims changed after signing.
-  const [h, , s] = sign(good).split(".") as [string, string, string];
-  await refused(`${h}.${Buffer.from(JSON.stringify({ ...good, sub: "user-2" })).toString("base64url")}.${s}`, "JWT_SIGNATURE");
 });
 
 // ── The replay cache's rule ──────────────────────────────────────────────────

@@ -145,7 +145,8 @@ export interface MemberAck {
 export interface ConsoleState {
   release: string | null;
   serverTimeMs: number;
-  operator: { email: string | null };
+  /** Who is signed in: their address, and the call sign they chose at Outright Mental ID when the token carries one. */
+  operator: { email: string | null; callSign?: string | null };
   members: FleetMember[];
   repos: SubscribedRepo[];
   github: GitHubStatus;

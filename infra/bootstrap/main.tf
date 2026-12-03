@@ -12,8 +12,8 @@
 #   terraform -chdir=infra/bootstrap apply
 #
 # The role's reach is the platform's own names (../locals.tf): the table, the
-# function, the APIs, the pool, the schedule group, the console bucket and its
-# distributions, the state key. It may not change IAM beyond the platform's
+# function, the APIs, the schedule group, the console bucket and its
+# distribution, the state key. It may not change IAM beyond the platform's
 # roles, and never itself.
 #
 # This repository is public, so the account is not written down here: it is
@@ -162,11 +162,10 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["scheduler:*"]
     resources = ["arn:aws:scheduler:${local.regional}:schedule/${local.name}/*", "arn:aws:scheduler:${local.regional}:schedule-group/${local.name}"]
   }
-  statement {
-    sid       = "Cognito"
-    actions   = ["cognito-idp:*"]
-    resources = ["*"] # a pool's id is assigned by the service
-  }
+  # No Cognito statement: people sign in at Outright Mental ID, and this
+  # platform owns no user pool. APPLY THIS ROOT ONLY AFTER the Deploy run that
+  # destroyed the old pool is green (the rollout order in the README): until
+  # then the live role still holds cognito-idp:*, which that destroy needs.
   statement {
     sid       = "ApiGateway"
     actions   = ["apigateway:*"]

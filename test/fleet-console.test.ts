@@ -5,7 +5,7 @@ import { DashboardServer, READ_ONLY_REASON } from "../src/dashboard-server.js";
 import { EventEmitter, type DashboardEvent } from "../src/event-emitter.js";
 import { YokeInbox } from "../src/dashboard/components/yoke-inbox.js";
 import { ApiError, errorLine, type Api } from "../src/dashboard/console/api.js";
-import { decodeClaims, readHandOff, sessionFromTokens, type Auth } from "../src/dashboard/console/auth.js";
+import type { Auth } from "../src/dashboard/console/auth.js";
 import { normalizeConfig } from "../src/dashboard/console/config.js";
 import { noticeCard, sumFleet } from "../src/dashboard/console/fleet-merge.js";
 import { enrollCommands, memberStanding } from "../src/dashboard/console/fleet-page.js";
@@ -233,13 +233,15 @@ test("the burning section is a group for each fleet member, headed by its name, 
   assert.ok(painted.texts.some((text) => text === "SHIPYARD · 2 FLEET MEMBERS · 2 REPOSITORIES"), painted.texts.slice(0, 4).join(" | "));
 });
 
-test("a member's heading says what is holding it up in orange, and that it is not there in red", () => {
+test("a member's heading says what is holding it up in orange, and that it is not there in red", (t) => {
+  // The store checks a hold against Date.now() as it arrives. The clock is held at NOW, so the hold below is
+  // still ahead whenever this runs (it began failing on every machine once the real date passed NOW).
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const palette = tokensPalette();
   let held = memberState("acme/widgets", 2, { burning: false });
   held = dashboardReducer(held, stamped("work-hold", { kind: "claude-usage-limit", reason: "Claude usage limit", untilMs: NOW + 90 * 60_000 }));
   const states = new Map([["m_a", held], ["m_b", memberState("acme/gadgets", 3)]]);
 
-  // Date.now() is what the store checks a hold against as it arrives: the hold above ends well after it.
   const { sum } = twoMembers({ states, borealis: { lastSeenAt: null, connected: false } });
   const painted = paintField(sum, { nowMs: NOW, viewport: { width: 1600, height: 1000 } });
   const [atlas, borealis] = painted.model.crews!;
@@ -484,7 +486,7 @@ async function startedStore(t: { after: (fn: () => void) => void }, state: Parti
     get: async (path: string) => { reads.push(`GET ${path}`); return { ok: true, ...answer }; },
     post: async (path: string) => { reads.push(`POST ${path}`); return { ok: true }; },
   } as unknown as Api;
-  const auth = { idToken: async () => "the-token" } as unknown as Auth;
+  const auth = { accessToken: async () => "the-token" } as unknown as Auth;
   const store = new FleetStore(api, auth, "wss://ws.shipyard.test");
   t.after(() => {
     store.stop();
@@ -582,8 +584,8 @@ test("an address names a page, and anything else is the dashboard", () => {
   assert.equal(pageOf("#/fleet"), "fleet");
   assert.equal(pageOf("#/repositories?x=1"), "repositories");
   assert.equal(pageOf("#/nonsense"), "dashboard");
-  // The tokens a sign-in hands back are not a page.
-  assert.equal(pageOf("#state=abc&id_token=x"), "dashboard");
+  // Anything that is not a console route is the dashboard.
+  assert.equal(pageOf("#state=abc"), "dashboard");
 });
 
 test("the menu counts each notice on the page where it is put right", () => {
@@ -956,37 +958,18 @@ test("a machine is told what to run with the code it was given", () => {
 });
 
 test("config.json is taken as it is written, and one that names no sign-in is refused", () => {
-  const config = normalizeConfig({
-    apiBase: "/api/", wsUrl: "wss://ws.shipyard.test/", release: "abc1234",
-    cognito: { domain: "https://auth.shipyard.test/", clientId: "client", redirectUri: "https://shipyard.test/", region: "us-east-1" },
-  });
-  assert.deepEqual(config, {
-    apiBase: "/api", wsUrl: "wss://ws.shipyard.test", release: "abc1234",
-    cognito: { domain: "https://auth.shipyard.test", clientId: "client", redirectUri: "https://shipyard.test/", region: "us-east-1" },
+  const oidc = { issuer: "https://identity.test", clientId: "shipyard", redirectUri: "https://shipyard.test/auth/callback", scope: "openid email offline_access" };
+  const config = normalizeConfig({ apiBase: "/api/", wsUrl: "wss://ws.shipyard.test/", release: "abc1234", oidc });
+  assert.deepEqual(config, { apiBase: "/api", wsUrl: "wss://ws.shipyard.test", release: "abc1234", oidc });
+  // Left unsaid: this origin's callback path, and every scope the console needs.
+  assert.deepEqual(normalizeConfig({ wsUrl: "wss://x", oidc: { issuer: "https://identity.test", clientId: "shipyard" } }).oidc, {
+    issuer: "https://identity.test", clientId: "shipyard", redirectUri: null, scope: "openid profile email offline_access",
   });
   assert.throws(() => normalizeConfig({ wsUrl: "wss://x" }), /names no sign-in/);
-  assert.throws(() => normalizeConfig({ cognito: { domain: "d", clientId: "c", region: "r" } }), /names no WebSocket/);
-});
-
-test("the tokens a sign-in hands back are read from the fragment, and a console route is not mistaken for them", () => {
-  const claims = { sub: "user-1", email: "operator@example.com", exp: Math.floor(NOW / 1000) + 3600 };
-  const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
-  assert.deepEqual(decodeClaims(token), claims);
-  assert.equal(decodeClaims("nonsense"), null);
-
-  assert.equal(readHandOff("#/fleet"), null);
-  assert.equal(readHandOff(""), null);
-  assert.equal(readHandOff("#state=abc"), null);
-  const handOff = readHandOff(`#state=abc&id_token=${token}&refresh_token=r&expires_in=3600`);
-  assert.equal(handOff?.state, "abc");
-
-  const session = sessionFromTokens(handOff!.tokens, NOW);
-  assert.equal(session?.expiresAt, claims.exp * 1000);
-  assert.deepEqual(session?.operator, { sub: "user-1", email: "operator@example.com", name: "operator@example.com" });
-  assert.equal(session?.refreshToken, "r");
-  // A refresh answers no new refresh token: the one in hand is kept.
-  assert.equal(sessionFromTokens({ id_token: token }, NOW, session)?.refreshToken, "r");
-  assert.equal(sessionFromTokens({ id_token: null }, NOW), null);
+  assert.throws(() => normalizeConfig({ wsUrl: "wss://x", oidc: { issuer: "https://identity.test" } }), /names no sign-in/);
+  // What the console was deployed with before Outright Mental ID is no sign-in at all.
+  assert.throws(() => normalizeConfig({ wsUrl: "wss://x", cognito: { domain: "d", clientId: "c", region: "r" } }), /names no sign-in/);
+  assert.throws(() => normalizeConfig({ oidc }), /names no WebSocket/);
 });
 
 test("what went wrong is said with what to do about it, when the platform said", () => {

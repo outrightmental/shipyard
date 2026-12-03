@@ -5,11 +5,11 @@ name: Deploy
 # shipyard-deploy role (infra/bootstrap/) through GitHub's OIDC provider. No
 # AWS key is stored. The first apply of the platform is by hand (infra/main.tf),
 # as are the bootstrap root that creates the role and the github root that sets
-# the two secrets read here; this workflow carries every deploy after.
+# the secret read here; this workflow carries every deploy after.
 #
-# This repository and its logs are public. The role's ARN and the operator's
-# address are secrets, so GitHub masks them wherever they would be printed, and
-# the account's id is masked by the credentials step.
+# This repository and its logs are public. The role's ARN is a secret, so
+# GitHub masks it wherever it would be printed, and the account's id is masked
+# by the credentials step.
 
 on:
   push:
@@ -51,10 +51,9 @@ jobs:
       - name: The trust is in place
         env:
           DEPLOY_ROLE: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          OPERATOR: ${{ secrets.SHIPYARD_OPERATOR_EMAIL }}
         run: |
-          if [ -z "$DEPLOY_ROLE" ] || [ -z "$OPERATOR" ]; then
-            echo "::error::AWS_DEPLOY_ROLE_ARN or SHIPYARD_OPERATOR_EMAIL is not set: apply infra/bootstrap and then infra/github by hand (the latter sets both secrets)."
+          if [ -z "$DEPLOY_ROLE" ]; then
+            echo "::error::AWS_DEPLOY_ROLE_ARN is not set: apply infra/bootstrap and then infra/github by hand (the latter sets the secret)."
             exit 1
           fi
 
@@ -93,7 +92,6 @@ jobs:
 
       - name: Terraform apply
         env:
-          TF_VAR_operator_email: ${{ secrets.SHIPYARD_OPERATOR_EMAIL }}
           TF_VAR_release_sha: ${{ github.sha }}
         run: terraform -chdir=infra apply -auto-approve
 

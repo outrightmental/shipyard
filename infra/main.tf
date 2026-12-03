@@ -9,10 +9,11 @@
 #   - The function: one Lambda for every event the platform receives — the
 #     console's HTTP API, the fleet's HTTP API, the WebSocket API, the schedule
 #     (lambda.tf).
-#   - The HTTP API with a Cognito JWT authorizer on /api/*, and the WebSocket
-#     API with its own hostname (api.tf, websocket.tf); the user pool and the
-#     operator's account (cognito.tf); the console's own sign-in pages at the
-#     sign-in host (auth.tf).
+#   - The HTTP API with a JWT authorizer on /api/*, and the WebSocket API with
+#     its own hostname (api.tf, websocket.tf). People sign in at Outright
+#     Mental ID (var.identity_issuer), which this root only reads over HTTPS:
+#     it owns no user pool, no sign-in pages and no list of operators. Who may
+#     open Shipyard is granted there.
 #   - The console: the static build in S3 behind CloudFront at the console
 #     host, the API proxied on the same origin (console.tf).
 #   - The one schedule: the tick that keeps the platform's own view of
@@ -26,7 +27,7 @@
 #
 #   npm ci && npm run build:lambda && npm run build:console
 #   terraform -chdir=infra init
-#   terraform -chdir=infra apply -var operator_email=<you>
+#   terraform -chdir=infra apply
 
 terraform {
   required_version = ">= 1.11.0"
@@ -60,13 +61,6 @@ provider "aws" {
   }
 }
 
-variable "operator_email" {
-  description = "The operator who signs in to the console; their Cognito account is created with an invitation. Never committed: this repository is public, so the Deploy workflow passes it from an Actions secret."
-  type        = string
-  nullable    = false
-  sensitive   = true
-}
-
 variable "console_host" {
   description = "The console's hostname, in the outright.io zone."
   type        = string
@@ -79,10 +73,15 @@ variable "ws_host" {
   default     = "ws.shipyard.outright.io"
 }
 
-variable "auth_host" {
-  description = "The sign-in hostname (the console's own sign-in pages, auth.tf), in the outright.io zone, under the console host."
+variable "identity_issuer" {
+  description = "Outright Mental ID, where every person signs in: the issuer of the console's tokens, exactly as it names itself in a token's iss (no trailing slash). Its key set is read from here by API Gateway and by the function."
   type        = string
-  default     = "auth.shipyard.outright.io"
+  default     = "https://identity.outright.io"
+
+  validation {
+    condition     = can(regex("^https://[^/]+$", var.identity_issuer))
+    error_message = "The issuer is an https origin with no path and no trailing slash."
+  }
 }
 
 variable "release_sha" {

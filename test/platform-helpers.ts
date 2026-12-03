@@ -26,7 +26,8 @@ export interface TestPlatform {
   logs: string[];
 }
 
-export const OPERATOR = { sub: "op-1", email: "operator@example.com" };
+/** The operator as API Gateway hands the function a token's claims, and as the test verifier names them. */
+export const OPERATOR = { sub: "om_01TESTOPERATOR", email: "operator@example.com", call_sign: "Roger" };
 /** The token the test verifier takes as the operator's. */
 export const OPERATOR_TOKEN = "operator-token";
 
@@ -78,7 +79,7 @@ export function testPlatform(options: { release?: string | null } = {}): TestPla
     },
     async verifyOperator(token): Promise<Operator> {
       if (token !== OPERATOR_TOKEN) throw new PlatformError(401, "JWT_SIGNATURE", "bad token signature");
-      return OPERATOR;
+      return { sub: OPERATOR.sub, email: OPERATOR.email, callSign: OPERATOR.call_sign };
     },
     log: (line) => { logs.push(line); },
   };
@@ -117,7 +118,7 @@ export async function call(
       ...(options.headers ?? {}),
     },
     body: options.raw ?? (body === undefined ? "" : JSON.stringify(body)),
-    claims: path.startsWith("/api/") && options.operator !== false ? { ...OPERATOR } : null,
+    claims: path.startsWith("/api/") && options.operator !== false ? { ...OPERATOR, client_id: "shipyard" } : null,
   };
   const response = await handleHttp(t.p, request);
   return response as HttpResponse & { body: Record<string, unknown> };

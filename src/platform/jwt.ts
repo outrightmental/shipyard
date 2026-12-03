@@ -69,7 +69,7 @@ function indexKeys(jwks: { keys?: Jwk[] } | null): Map<string, KeyObject> {
 export const JWKS_REFETCH_FLOOR_MS = 60_000;
 
 export interface JwtVerifierOptions {
-  /** https://identity.outright.io: the token's `iss`, exactly, and where the key set is read. */
+  /** https://id.outrightmental.com: the token's `iss`, exactly, and where the key set is read. */
   issuer: string;
   /** This client's id at the issuer ("shipyard"): the `aud` of a token issued for it. */
   audience: string;

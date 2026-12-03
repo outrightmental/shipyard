@@ -13,14 +13,14 @@ export interface Platform {
   table: Table;
   sockets: Sockets;
   secrets: Secrets;
-  /** For GitHub's API, Cognito's key set and the telling of Signal. */
+  /** For GitHub's API, Outright Mental ID's key set and the telling of Signal. */
   fetch: typeof fetch;
   /** Epoch millis. */
   now(): number;
   /** `bytes` random bytes, as hex. */
   random(bytes: number): string;
   settings: PlatformSettings;
-  /** Who a Cognito id token says a console is; throws a `PlatformError` when it says no one. */
+  /** Who an Outright Mental ID access token says a console is; throws a `PlatformError` when it says no one. */
   verifyOperator(token: string): Promise<Operator>;
   log(line: string): void;
 }
@@ -87,10 +87,13 @@ export function cachedSecrets(inner: Secrets, options: { keepMs?: number; now?: 
   };
 }
 
-/** A signed-in operator. */
+/** A signed-in operator, as their Outright Mental ID token names them. */
 export interface Operator {
+  /** The account's id at Outright Mental ID (om_...). */
   sub: string;
   email: string | null;
+  /** The name the person chose there; shown in the console in place of the address. */
+  callSign: string | null;
 }
 
 /** A refusal the caller is told about: an HTTP status, a stable code, and a sentence. */

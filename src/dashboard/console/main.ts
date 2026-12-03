@@ -3,9 +3,10 @@ import '../styles/inbox.css';
 import '../styles/drawer.css';
 import './console.css';
 import { Api, errorLine } from './api.js';
-import { createAuth, type Auth } from './auth.js';
+import { browserEnv, createAuth, type Auth } from './auth.js';
 import { loadConfig } from './config.js';
 import { FleetStore } from './fleet-store.js';
+import { GITHUB_RETURN_KEY, sortReturn, type GitHubReturn } from './returns.js';
 import './shipyard-app.js';
 import type { ShipyardApp } from './shipyard-app.js';
 
@@ -17,37 +18,13 @@ import type { ShipyardApp } from './shipyard-app.js';
  * connected to it: once with the code the new app is redeemed with
  * (`?code=…&state=…`), and once when the app has been installed
  * (`?installation_id=…&setup_action=…`). Either can arrive in a tab that has
- * to sign in first, and a sign-in comes back to the console's bare address —
- * so what GitHub said is taken out of the address before anything else and
- * kept for this tab until someone is signed in to act on it.
+ * to sign in first, so what GitHub said is taken out of the address and kept
+ * for this tab until someone is signed in to act on it.
+ *
+ * Outright Mental ID sends the browser back with `?code=…&state=…` too, on a
+ * path of its own. Which of the two a load is the answer to is settled first,
+ * by the path alone (returns.ts).
  */
-
-/** What GitHub sent the browser back with, kept for this tab until it is acted on. */
-const GITHUB_RETURN_KEY = 'shipyard.console.github-return';
-
-interface GitHubReturn {
-  /** The manifest's code, with the state it was sent with. */
-  code?: string;
-  state?: string;
-  /** The app was installed, or its installation changed. */
-  installed?: boolean;
-}
-
-/** Take what GitHub said out of the address, and keep it. */
-export function stashGitHubReturn(search: string, storage: Pick<Storage, 'getItem' | 'setItem'>): GitHubReturn | null {
-  const query = new URLSearchParams(search);
-  const code = query.get('code');
-  const state = query.get('state');
-  const found: GitHubReturn | null =
-    code && state ? { code, state }
-      : query.has('installation_id') || query.has('setup_action') || query.get('github') === 'installed' ? { installed: true }
-        : null;
-  if (found) {
-    try { storage.setItem(GITHUB_RETURN_KEY, JSON.stringify(found)); } catch { /* no storage: acted on in this page load or not at all */ }
-    return found;
-  }
-  try { return JSON.parse(storage.getItem(GITHUB_RETURN_KEY) ?? 'null') as GitHubReturn | null; } catch { return null; }
-}
 
 /** Act on what GitHub sent the browser back with. Returns what to tell the operator if it went wrong. */
 async function finishGitHubReturn(api: Api, returned: GitHubReturn): Promise<string | null> {
@@ -82,15 +59,25 @@ async function boot(): Promise<void> {
   if (!root) return;
   say(root, 'Shipyard');
 
-  const returned = stashGitHubReturn(location.search, sessionStorage);
-  if (location.search) history.replaceState(null, '', `${location.pathname}${location.hash}`);
+  // The provider's answer first: on its own path, the query is the sign-in's and GitHub's stash never sees it.
+  const { callback, github: returned } = sortReturn(location.pathname, location.search, sessionStorage);
+  if (callback === null && location.search) history.replaceState(null, '', `${location.pathname}${location.hash}`);
 
   const config = await loadConfig();
-  const auth: Auth = createAuth(config.cognito);
-  const outcome = await auth.start();
-  if ('redirected' in outcome) return; // leaving for the sign-in pages
+  let auth: Auth | null = null;
+  const failed = (error: string): void => {
+    say(root, `Sign-in failed: ${error}`, { label: 'Sign in again', action: () => { void auth?.signIn(); } });
+  };
+  // A console already drawn that finds it cannot stay signed in says so in place of itself.
+  auth = createAuth(config.oidc, browserEnv(failed));
+  const outcome = await auth.start(callback);
+  if ('redirected' in outcome) return; // leaving for Outright Mental ID
+  if ('signedOut' in outcome) {
+    say(root, 'You are signed out of Shipyard.', { label: 'Sign in', action: () => { void auth?.signIn(); } });
+    return;
+  }
   if (!outcome.ok) {
-    say(root, `Sign-in failed: ${outcome.error}`, { label: 'Sign in again', action: () => { void auth.signIn(); } });
+    failed(outcome.error);
     return;
   }
 

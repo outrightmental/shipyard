@@ -45,8 +45,9 @@ import type { WireEvent } from "../shared/replay-cache.js";
  * The platform's HTTP API. Four kinds of caller, each proving itself its own
  * way:
  *
- *   /api/…      the console: an operator, whose Cognito token API Gateway has
- *               already verified (the claims arrive with the request)
+ *   /api/…      the console: an operator, whose Outright Mental ID token API
+ *               Gateway has already verified (the claims arrive with the
+ *               request)
  *   /enroll     a machine with a one-time code
  *   /fleet/…    a fleet member, by the token only it holds
  *   /hooks/…    GitHub, by the signature of the webhook's body
@@ -128,7 +129,7 @@ async function consoleState(p: Platform, operator: Operator): Promise<ConsoleSta
   return {
     release: p.settings.release,
     serverTimeMs: p.now(),
-    operator: { email: operator.email },
+    operator: { email: operator.email, callSign: operator.callSign },
     members: active.map((member) => memberView(member, repoRows, connections)),
     repos: repoRows.map(repoView).sort((a, b) => (a.repo.toLowerCase() < b.repo.toLowerCase() ? -1 : 1)),
     github,

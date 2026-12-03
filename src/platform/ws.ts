@@ -15,9 +15,9 @@ import { iso, PlatformError, type Platform } from "./platform.js";
 /**
  * The WebSocket API: the push channel.
  *
- * Two kinds of socket connect. A console's, which carries a Cognito id token
- * in its address (a browser cannot set a header on a WebSocket) and is pushed
- * every fleet member's events. And a fleet member's, which carries its own
+ * Two kinds of socket connect. A console's, which carries an Outright
+ * Mental ID access token in its address (a browser cannot set a header on a
+ * WebSocket) and is pushed every fleet member's events. And a fleet member's, which carries its own
  * token in the Authorization header and is pushed what must reach it at once:
  * that its configuration changed, a decision an operator made, a release.
  *

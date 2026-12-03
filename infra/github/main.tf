@@ -3,9 +3,9 @@
 # The repository's settings are IMPORTED here (repository.tf): visibility,
 # features, the merge buttons, what GitHub Actions may do in it. What this root
 # ADDS is what the Deploy workflow (.github/workflows/deploy.yml) needs to run:
-# the repository's Actions secrets (actions.tf) — the deploy role's ARN, read
-# from the bootstrap root's state, and the operator's address — so a deploy
-# never depends on a value someone typed into GitHub's settings. A
+# the repository's Actions secret (actions.tf): the deploy role's ARN, read
+# from the bootstrap root's state, so a deploy never depends on a value someone
+# typed into GitHub's settings. A
 # `terraform plan` here shows any drift a click in GitHub's settings has made
 # since.
 #
@@ -17,7 +17,7 @@
 #
 #   export GITHUB_TOKEN=$(gh auth token)        # PowerShell: $env:GITHUB_TOKEN = (gh auth token)
 #   terraform -chdir=infra/github init
-#   terraform -chdir=infra/github apply -var operator_email=<you>
+#   terraform -chdir=infra/github apply
 #
 # The token needs `repo` scope and admin on the repository; it is read from the
 # environment and never committed or written to state. The AWS credentials are
@@ -43,13 +43,6 @@ terraform {
 
 provider "github" {
   owner = "outrightmental"
-}
-
-variable "operator_email" {
-  description = "The operator who signs in to the console: the Deploy workflow passes it to infra/ as the Cognito account. This repository is public, so it has no default here and is kept as an Actions secret, which GitHub masks in the workflow's log."
-  type        = string
-  nullable    = false
-  sensitive   = true
 }
 
 locals {

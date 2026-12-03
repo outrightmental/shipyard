@@ -2,10 +2,12 @@ import type { Auth } from './auth.js';
 
 /**
  * The console's calls to the platform: `/api/…` on its own origin, with the
- * operator's id token as the bearer on every one. API Gateway verifies the
- * token before the platform is called at all, so a token it no longer takes
- * is a 401 with nothing behind it: the console signs in again and comes back
- * to where it was.
+ * operator's Outright Mental ID access token as the bearer on every one. API
+ * Gateway verifies the token before the platform is called at all, so a token
+ * it no longer takes is a 401 with nothing behind it. The console then asks
+ * for a newer token and tries once more; a 401 for that one too means the
+ * session itself is not taken, and the page goes to sign in again (once: see
+ * `lapsed` in auth.ts).
  */
 export class ApiError extends Error {
   constructor(
@@ -33,15 +35,9 @@ export class Api {
   patch<T>(path: string, body?: unknown): Promise<T> { return this.call<T>('PATCH', path, body); }
   delete<T>(path: string): Promise<T> { return this.call<T>('DELETE', path); }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const token = await this.auth.idToken();
-    if (!token) {
-      void this.auth.signIn(location.hash);
-      throw new ApiError(401, 'NOT_SIGNED_IN', 'signing in again…');
-    }
-    let res: Response;
+  private async send(method: string, path: string, body: unknown, token: string): Promise<Response> {
     try {
-      res = await this.fetchImpl(`${this.base}${path}`, {
+      return await this.fetchImpl(`${this.base}${path}`, {
         method,
         headers: {
           authorization: `Bearer ${token}`,
@@ -53,12 +49,28 @@ export class Api {
     } catch (error) {
       throw new ApiError(0, 'NETWORK', `Shipyard could not be reached: ${(error as Error).message}`);
     }
+  }
+
+  /** No token the platform takes is to be had: sign in again, and tell the caller so. */
+  private signInAgain(): never {
+    void this.auth.lapsed(globalThis.location?.hash ?? null);
+    throw new ApiError(401, 'NOT_SIGNED_IN', 'signing in again…');
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = await this.auth.accessToken();
+    if (!token) this.signInAgain();
+    let res = await this.send(method, path, body, token);
+    if (res.status === 401) {
+      // The token may only be stale (another tab signed in anew, a clock ran ahead): one newer token, one more try.
+      const newer = await this.auth.renew(token).catch(() => null);
+      if (!newer) this.signInAgain();
+      res = await this.send(method, path, body, newer);
+      if (res.status === 401) this.signInAgain();
+    }
+    this.auth.accepted();
     let json: Record<string, unknown> | null = null;
     try { json = await res.json() as Record<string, unknown>; } catch { /* no body */ }
-    if (res.status === 401) {
-      void this.auth.signIn(location.hash);
-      throw new ApiError(401, 'NOT_SIGNED_IN', 'signing in again…');
-    }
     if (!res.ok || json?.['ok'] === false) {
       throw new ApiError(
         res.status,

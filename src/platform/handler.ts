@@ -5,7 +5,7 @@ import type { MemberPush } from "../shared/protocol.js";
 import { commitOf } from "../shared/release.js";
 import { pushToFleet } from "./fleet.js";
 import { handleHttp, type HttpRequest } from "./http.js";
-import { createJwtVerifier } from "./jwt.js";
+import { claimsForClient, createJwtVerifier } from "./jwt.js";
 import { cachedSecrets, randomHex, type Platform, type Secrets, type Sockets } from "./platform.js";
 import { DynamoTable } from "./store.js";
 import { tick } from "./tick.js";
@@ -79,6 +79,8 @@ function awsSecrets(prefix: string): Secrets {
 }
 
 let platform: Platform | null = null;
+/** The console's token verifier, built the first time a console presents a token. */
+let verifier: Platform["verifyOperator"] | null = null;
 
 /** The platform, built once per container from the function's environment. */
 function awsPlatform(): Platform {
@@ -97,10 +99,12 @@ function awsPlatform(): Platform {
       // Not required: a function with nowhere to tell Signal tells it nothing.
       signalTellUrl: process.env["SIGNAL_TELL_URL"]?.trim() || null,
     },
-    verifyOperator: createJwtVerifier({
-      issuer: required("SHIPYARD_COGNITO_ISSUER"),
-      audience: required("SHIPYARD_COGNITO_CLIENT_ID"),
-    }),
+    // Built when a console first connects, not with the platform: the fleet's calls, GitHub's webhooks and the
+    // tick verify no person's token, so none of them depends on the identity variables being set.
+    verifyOperator: (token) => (verifier ??= createJwtVerifier({
+      issuer: required("SHIPYARD_ID_ISSUER"),
+      audience: required("SHIPYARD_ID_AUDIENCE"),
+    }))(token),
     log: (line) => console.log(line),
   };
   return platform;
@@ -184,12 +188,14 @@ export async function handler(event: LambdaEvent): Promise<unknown> {
   }
 
   const headers = lowered(event.headers);
+  const verified = context?.authorizer?.jwt?.claims ?? null;
   const request: HttpRequest = {
     method: (context?.http?.method ?? "GET").toUpperCase(),
     path: event.rawPath ?? context?.http?.path ?? "/",
     headers,
     body: bodyOf(event),
-    claims: context?.authorizer?.jwt?.claims ?? null,
+    // Only /api/… has an authorizer, so only a console's call reads the audience.
+    claims: verified ? claimsForClient(verified, required("SHIPYARD_ID_AUDIENCE")) : null,
   };
   const response = await handleHttp(p, request);
   return httpResult(response.status, response.body, headers["accept-encoding"] ?? "");

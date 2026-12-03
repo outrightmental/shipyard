@@ -16,7 +16,7 @@ import { handleSocket } from "./ws.js";
  * what the member's tests run against: a real member, over real HTTP and a
  * real socket, talking to the real platform code.
  *
- * In place of Cognito, an operator is whoever presents `operatorToken`: as
+ * In place of Outright Mental ID, an operator is whoever presents `operatorToken`: as
  * the bearer on /api/… calls, and as `?token=` on a console's socket.
  */
 export interface LocalPlatformOptions {
@@ -49,7 +49,7 @@ export interface LocalPlatform {
 export async function startLocalPlatform(options: LocalPlatformOptions = {}): Promise<LocalPlatform> {
   const host = options.host ?? "127.0.0.1";
   const operatorToken = options.operatorToken ?? `local-operator-${randomBytes(8).toString("hex")}`;
-  const operator: Operator = { sub: "local-operator", email: options.operatorEmail ?? "operator@localhost" };
+  const operator: Operator = { sub: "local-operator", email: options.operatorEmail ?? "operator@localhost", callSign: null };
   const table = new MemoryTable();
   const secrets = new Map<string, string>();
   const sockets = new Map<string, WebSocket>();
@@ -102,7 +102,7 @@ export async function startLocalPlatform(options: LocalPlatformOptions = {}): Pr
         headers,
         body: Buffer.concat(chunks).toString("utf8"),
         // What API Gateway's authorizer would have verified.
-        claims: url.pathname.startsWith("/api/") && headers["authorization"] === `Bearer ${operatorToken}` ? { ...operator } : null,
+        claims: url.pathname.startsWith("/api/") && headers["authorization"] === `Bearer ${operatorToken}` ? { ...operator, client_id: "local" } : null,
       };
       void handleHttp(p, request).then((response) => {
         res.writeHead(response.status, { "content-type": "application/json", "cache-control": "no-store" });

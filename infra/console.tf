@@ -1,8 +1,9 @@
 # The console at https://shipyard.outright.io: the static build in a private
 # bucket behind CloudFront, the API proxied on the same origin (no CORS, the
 # bearer token forwarded), everything else the single-page app (a path with no
-# file extension is index.html). config.json is written here from the pool,
-# the client and the hosts, never bundled.
+# file extension is index.html, /auth/callback among them: it is where Outright
+# Mental ID sends the browser back to). config.json is written here from the
+# hosts and the identity provider, never bundled.
 #
 # THE CONSOLE IS BUILT BEFORE THE APPLY: `npm run build:console`
 # (tools/build-console.mjs) writes dist/console/.
@@ -69,8 +70,7 @@ data "aws_iam_policy_document" "console_bucket" {
     condition {
       test     = "StringEquals"
       variable = "AWS:SourceArn"
-      # The console's distribution, and the sign-in pages' (auth.tf), which read the bucket's auth/.
-      values = [aws_cloudfront_distribution.console.arn, aws_cloudfront_distribution.auth.arn]
+      values   = [aws_cloudfront_distribution.console.arn]
     }
   }
 }
@@ -91,12 +91,11 @@ locals {
   console_config = {
     apiBase = "/api"
     wsUrl   = "wss://${var.ws_host}"
-    cognito = {
-      domain      = "https://${var.auth_host}"
-      clientId    = aws_cognito_user_pool_client.console.id
-      redirectUri = "https://${var.console_host}/"
-      userPoolId  = aws_cognito_user_pool.console.id
-      region      = local.aws_region
+    oidc = {
+      issuer      = var.identity_issuer
+      clientId    = local.identity_client_id
+      redirectUri = local.identity_redirect_uri
+      scope       = "openid profile email offline_access"
     }
     release = var.release_sha
   }
@@ -153,6 +152,7 @@ locals {
   api_origin_domain = replace(aws_apigatewayv2_api.http.api_endpoint, "https://", "")
   # Everything the function answers, on the console's origin: never cached,
   # every viewer header but Host forwarded (the bearer token among them).
+  # /auth/callback matches none of these, so it is the app's (the function below).
   api_paths = ["/api/*", "/fleet/*", "/enroll*", "/hooks/*", "/healthz"]
 }
 

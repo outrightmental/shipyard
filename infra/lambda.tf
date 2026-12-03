@@ -91,19 +91,29 @@ resource "aws_lambda_function" "platform" {
 
   environment {
     variables = {
-      SHIPYARD_TABLE             = aws_dynamodb_table.platform.name
-      SHIPYARD_WS_ENDPOINT       = "https://${aws_apigatewayv2_api.websocket.id}.execute-api.${local.aws_region}.amazonaws.com/${aws_apigatewayv2_stage.websocket.name}"
-      SHIPYARD_SSM_PREFIX        = local.ssm_prefix
-      SHIPYARD_COGNITO_ISSUER    = "https://cognito-idp.${local.aws_region}.amazonaws.com/${aws_cognito_user_pool.console.id}"
-      SHIPYARD_COGNITO_CLIENT_ID = aws_cognito_user_pool_client.console.id
-      SHIPYARD_PUBLIC_URL        = "https://${var.console_host}"
-      SHIPYARD_PUBLIC_WS         = "wss://${var.ws_host}"
-      SHIPYARD_RELEASE_SHA       = var.release_sha
+      SHIPYARD_TABLE       = aws_dynamodb_table.platform.name
+      SHIPYARD_WS_ENDPOINT = "https://${aws_apigatewayv2_api.websocket.id}.execute-api.${local.aws_region}.amazonaws.com/${aws_apigatewayv2_stage.websocket.name}"
+      SHIPYARD_SSM_PREFIX  = local.ssm_prefix
+      SHIPYARD_ID_ISSUER   = var.identity_issuer
+      SHIPYARD_ID_AUDIENCE = local.identity_client_id
+      SHIPYARD_PUBLIC_URL  = "https://${var.console_host}"
+      SHIPYARD_PUBLIC_WS   = "wss://${var.ws_host}"
+      SHIPYARD_RELEASE_SHA = var.release_sha
       # Where Signal is told the fleet's Claude quota readings (src/platform/signal.ts).
       # With no token in SSM under signal-tell-token, the function sends nothing,
       # and asks SSM for one once in five minutes.
       SIGNAL_TELL_URL = var.signal_tell_url
       NODE_OPTIONS    = "--enable-source-maps"
+
+      # For the one deploy that moves sign-in to Outright Mental ID, and
+      # deleted in the merge after it. An update of this function is two
+      # calls, the configuration and then the code, so for some seconds the
+      # code from before the move runs with this environment. That code
+      # refuses every event (the fleet's calls, GitHub's webhooks and the tick
+      # among them) unless these two names are set. It only needs them to be
+      # set: no token is verified against them once the move is done.
+      SHIPYARD_COGNITO_ISSUER    = var.identity_issuer
+      SHIPYARD_COGNITO_CLIENT_ID = local.identity_client_id
     }
   }
 

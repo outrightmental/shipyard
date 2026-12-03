@@ -69,7 +69,7 @@ Everything below happens once.
 
 ### 1. Sign in
 
-Open [shipyard.outright.io](https://shipyard.outright.io). You sign in with your Outright Mental ID, the studio's one account, at [identity.outright.io](https://identity.outright.io): the console sends you there and brings you back, and if you are already signed in there you never see a page. Shipyard has no passwords and no list of operators of its own. Whether an account may open Shipyard is granted at Outright Mental ID by an admin there, and an account without it is told so there and is not sent back.
+Open [shipyard.outright.io](https://shipyard.outright.io). You sign in with your Outright Mental ID, the studio's one account, at [id.outrightmental.com](https://id.outrightmental.com): the console sends you there and brings you back, and if you are already signed in there you never see a page. Shipyard has no passwords and no list of operators of its own. Whether an account may open Shipyard is granted at Outright Mental ID by an admin there, and an account without it is told so there and is not sent back.
 
 ### 2. Connect GitHub
 
@@ -144,7 +144,7 @@ The platform is serverless, and one Terraform root:
 | The console | a static build in S3 behind CloudFront at `shipyard.outright.io` |
 | The platform | one Lambda, behind an HTTP API (the console, the fleet, GitHub's webhooks) and a WebSocket API at `ws.shipyard.outright.io` (the push channel) |
 | Its state | one DynamoDB table |
-| Sign-in | Outright Mental ID (`identity.outright.io`), by OpenID Connect: the console is its public client `shipyard`, and the API takes only access tokens issued for that client. Nothing of it is owned here. |
+| Sign-in | Outright Mental ID (`id.outrightmental.com`), by OpenID Connect: the console is its public client `shipyard`, and the API takes only access tokens issued for that client. Nothing of it is owned here. |
 | The GitHub App's key | SSM, written when you connect GitHub; never in the table or the repository |
 | The fleet's Claude quota | told to Signal as each member reads it, when the token Signal made for Shipyard is in SSM as `/shipyard/signal-tell-token`; with no token, nothing is sent, and one written is in use within five minutes |
 
@@ -162,7 +162,7 @@ This repository is public, so nothing that identifies the account or an operator
 
 | | |
 | --- | --- |
-| The console | goes to `identity.outright.io/oauth/authorize` (authorization code with PKCE, no client secret), is answered on `/auth/callback`, and redeems the code at `/oauth/token`. That path is the provider's alone: GitHub's returns come to `/`, so the two are never confused. |
+| The console | goes to `id.outrightmental.com/oauth/authorize` (authorization code with PKCE, no client secret), is answered on `/auth/callback`, and redeems the code at `/oauth/token`. That path is the provider's alone: GitHub's returns come to `/`, so the two are never confused. |
 | Every call | carries the access token (fifteen minutes) as the bearer, on `/api/…` and in the socket's address. It is refreshed a minute before it expires with a refresh token that rotates on every use. |
 | `/api/…` | API Gateway's JWT authorizer verifies the token against the issuer's key set: signature, issuer, audience `shipyard`, expiry. |
 | The socket | has no authorizer (a fleet member connects to it with a token of its own), so the function verifies a console's token itself at `$connect` (`src/platform/jwt.ts`), by the same rules. |
@@ -176,7 +176,7 @@ This is done once, by the owner. There is no staging, and every merge to `main` 
 
 **Before merging**
 
-1. Outright Mental ID is live at `https://identity.outright.io`: `/.well-known/openid-configuration` and `/.well-known/jwks.json` answer to anyone. API Gateway and the function both read them, and every `/api/…` call is a 401 while they cannot.
+1. Outright Mental ID is live at `https://id.outrightmental.com`: `/.well-known/openid-configuration` and `/.well-known/jwks.json` answer to anyone. API Gateway and the function both read them, and every `/api/…` call is a 401 while they cannot.
    One thing to see for yourself first, because nothing here could try it: that an HTTP API JWT authorizer takes a token whose header says `typ: at+jwt`, as the provider's access tokens do. Point a JWT authorizer on any throwaway HTTP API at the issuer with audience `shipyard`, call it with one real access token, and expect a 200. If it answers 401, do not merge: every `/api/…` call would be refused.
 2. The client `shipyard` is registered there with the redirect address `https://shipyard.outright.io/auth/callback`, the allowed origin `https://shipyard.outright.io` (the console calls `/oauth/token` and `/oauth/revoke` from the browser), the post-logout address `https://shipyard.outright.io/`, and refresh tokens on.
 3. Every operator has an Outright Mental ID with access to Shipyard granted (or is an admin there). The old Cognito account carries nothing over.

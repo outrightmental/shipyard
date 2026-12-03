@@ -76,7 +76,7 @@ variable "ws_host" {
 variable "identity_issuer" {
   description = "Outright Mental ID, where every person signs in: the issuer of the console's tokens, exactly as it names itself in a token's iss (no trailing slash). Its key set is read from here by API Gateway and by the function."
   type        = string
-  default     = "https://identity.outright.io"
+  default     = "https://id.outrightmental.com"
 
   validation {
     condition     = can(regex("^https://[^/]+$", var.identity_issuer))

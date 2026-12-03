@@ -104,16 +104,6 @@ resource "aws_lambda_function" "platform" {
       # and asks SSM for one once in five minutes.
       SIGNAL_TELL_URL = var.signal_tell_url
       NODE_OPTIONS    = "--enable-source-maps"
-
-      # For the one deploy that moves sign-in to Outright Mental ID, and
-      # deleted in the merge after it. An update of this function is two
-      # calls, the configuration and then the code, so for some seconds the
-      # code from before the move runs with this environment. That code
-      # refuses every event (the fleet's calls, GitHub's webhooks and the tick
-      # among them) unless these two names are set. It only needs them to be
-      # set: no token is verified against them once the move is done.
-      SHIPYARD_COGNITO_ISSUER    = var.identity_issuer
-      SHIPYARD_COGNITO_CLIENT_ID = local.identity_client_id
     }
   }
 

@@ -59,9 +59,3 @@ test("every variable the function will not start without is set in its environme
   assert.ok(needed.includes("SHIPYARD_TABLE") && needed.includes("SHIPYARD_ID_ISSUER"));
   for (const name of needed) assert.ok(names.has(name), `${name} is set in infra/lambda.tf`);
 });
-
-test("the deploy that moves sign-in keeps the names the code before it will not start without", () => {
-  // Deleted, with the two lines in infra/lambda.tf, in the merge after the move (README, the rollout order).
-  const names = environmentNames();
-  for (const name of ["SHIPYARD_COGNITO_ISSUER", "SHIPYARD_COGNITO_CLIENT_ID"]) assert.ok(names.has(name), `${name} is still set for the code being replaced`);
-});

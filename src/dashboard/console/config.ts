@@ -2,30 +2,37 @@
  * The console's configuration.
  *
  * The static build reads `/config.json` from its own origin. Terraform writes
- * it beside the build at deploy time (infra/console.tf) from the user pool,
- * the app client and the hosts, so it is never bundled and a build is never
- * tied to a deploy:
+ * it beside the build at deploy time (infra/console.tf) from the hosts and the
+ * identity provider, so it is never bundled and a build is never tied to a
+ * deploy:
  *
  *   { "apiBase": "/api",
  *     "wsUrl": "wss://ws.shipyard.outright.io",
- *     "cognito": { "domain": "https://auth.shipyard.outright.io", "clientId": "…",
- *                  "redirectUri": "https://shipyard.outright.io/", "region": "us-east-1" },
+ *     "oidc": { "issuer": "https://identity.outright.io", "clientId": "shipyard",
+ *               "redirectUri": "https://shipyard.outright.io/auth/callback",
+ *               "scope": "openid profile email offline_access" },
  *     "release": "<commit>" }
  *
- * `cognito.domain` is the console's own sign-in pages (console/auth/);
- * `region` is the user pool's, whose API refreshes and revokes the tokens.
+ * `oidc` is Outright Mental ID, where every person signs in: its issuer, the
+ * console's client id there, the one address it sends the browser back to,
+ * and the scopes asked for (`offline_access` is what answers a refresh token).
  */
-export interface CognitoConfig {
-  domain: string;
+export interface OidcConfig {
+  /** Exactly as the provider names itself in `iss`: no trailing slash is added or taken away. */
+  issuer: string;
   clientId: string;
+  /** Null to use this origin's /auth/callback. */
   redirectUri: string | null;
-  region: string;
+  scope: string;
 }
+
+/** What a sign-in asks for when config.json does not say. */
+export const DEFAULT_SCOPE = 'openid profile email offline_access';
 
 export interface ConsoleConfig {
   apiBase: string;
   wsUrl: string;
-  cognito: CognitoConfig;
+  oidc: OidcConfig;
   /** The commit this console was deployed with. */
   release: string | null;
 }
@@ -35,8 +42,8 @@ const trimSlash = (value: unknown): string => String(value ?? '').replace(/\/+$/
 /** A config.json as the console keeps it, or a thrown error saying what it lacks. */
 export function normalizeConfig(raw: unknown): ConsoleConfig {
   const input = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-  const cognito = (typeof input['cognito'] === 'object' && input['cognito'] !== null ? input['cognito'] : {}) as Record<string, unknown>;
-  if (!cognito['domain'] || !cognito['clientId'] || !cognito['region']) {
+  const oidc = (typeof input['oidc'] === 'object' && input['oidc'] !== null ? input['oidc'] : {}) as Record<string, unknown>;
+  if (typeof oidc['issuer'] !== 'string' || !oidc['issuer'] || typeof oidc['clientId'] !== 'string' || !oidc['clientId']) {
     throw new Error('config.json names no sign-in: the console was not deployed with one');
   }
   const wsUrl = trimSlash(input['wsUrl']);
@@ -44,11 +51,11 @@ export function normalizeConfig(raw: unknown): ConsoleConfig {
   return {
     apiBase: trimSlash(input['apiBase'] ?? '/api') || '/api',
     wsUrl,
-    cognito: {
-      domain: trimSlash(cognito['domain']),
-      clientId: String(cognito['clientId']),
-      redirectUri: typeof cognito['redirectUri'] === 'string' ? cognito['redirectUri'] : null,
-      region: String(cognito['region']),
+    oidc: {
+      issuer: oidc['issuer'],
+      clientId: oidc['clientId'],
+      redirectUri: typeof oidc['redirectUri'] === 'string' && oidc['redirectUri'] ? oidc['redirectUri'] : null,
+      scope: typeof oidc['scope'] === 'string' && oidc['scope'].trim() ? oidc['scope'].trim() : DEFAULT_SCOPE,
     },
     release: typeof input['release'] === 'string' ? input['release'] : null,
   };

@@ -50,6 +50,8 @@ export interface ConsoleView {
   connection: DashboardState['connection'];
   release: string | null;
   operatorEmail: string | null;
+  /** The call sign the operator chose at Outright Mental ID: what they are called here, when they have one. */
+  operatorCallSign?: string | null;
   members: FleetMember[];
   repos: SubscribedRepo[];
   github: GitHubStatus;
@@ -152,7 +154,7 @@ export class FleetStore implements DashboardSource {
   private async _connect(): Promise<void> {
     if (this._closed) return;
     let token: string | null = null;
-    try { token = await this.auth.idToken(); } catch { /* Cognito out of reach: tried again below */ }
+    try { token = await this.auth.accessToken(); } catch { /* Outright Mental ID out of reach: tried again below */ }
     if (this._closed) return;
     if (!token) {
       this._scheduleReconnect();
@@ -296,6 +298,7 @@ export class FleetStore implements DashboardSource {
         error: null,
         release: state.release,
         operatorEmail: state.operator.email,
+        operatorCallSign: state.operator.callSign ?? null,
         members: state.members,
         repos: state.repos,
         github: state.github,

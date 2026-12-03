@@ -69,7 +69,7 @@ Everything below happens once.
 
 ### 1. Sign in
 
-Open [shipyard.outright.io](https://shipyard.outright.io). The operator's account was created when the platform was first deployed, and an invitation with a temporary password went to the operator's address. You choose your own password on first sign-in. Nobody can sign up: an operator is added in `infra/cognito.tf`.
+Open [shipyard.outright.io](https://shipyard.outright.io). You sign in with your Outright Mental ID, the studio's one account, at [identity.outright.io](https://identity.outright.io): the console sends you there and brings you back, and if you are already signed in there you never see a page. Shipyard has no passwords and no list of operators of its own. Whether an account may open Shipyard is granted at Outright Mental ID by an admin there, and an account without it is told so there and is not sent back.
 
 ### 2. Connect GitHub
 
@@ -141,10 +141,10 @@ The platform is serverless, and one Terraform root:
 
 | | |
 | --- | --- |
-| The console | a static build in S3 behind CloudFront at `shipyard.outright.io`, with its own sign-in pages at `auth.shipyard.outright.io` |
+| The console | a static build in S3 behind CloudFront at `shipyard.outright.io` |
 | The platform | one Lambda, behind an HTTP API (the console, the fleet, GitHub's webhooks) and a WebSocket API at `ws.shipyard.outright.io` (the push channel) |
 | Its state | one DynamoDB table |
-| Sign-in | a Cognito user pool nobody can sign up to |
+| Sign-in | Outright Mental ID (`identity.outright.io`), by OpenID Connect: the console is its public client `shipyard`, and the API takes only access tokens issued for that client. Nothing of it is owned here. |
 | The GitHub App's key | SSM, written when you connect GitHub; never in the table or the repository |
 | The fleet's Claude quota | told to Signal as each member reads it, when the token Signal made for Shipyard is in SSM as `/shipyard/signal-tell-token`; with no token, nothing is sent, and one written is in use within five minutes |
 
@@ -154,9 +154,52 @@ Three Terraform roots, all in the studio's shared state bucket:
 | --- | --- | --- | --- |
 | [`infra/`](infra/main.tf) | `shipyard` | the Deploy workflow | the platform |
 | [`infra/bootstrap/`](infra/bootstrap/main.tf) | `shipyard-bootstrap` | a person, once | the role GitHub Actions deploys as, through OIDC. No AWS key is stored anywhere. |
-| [`infra/github/`](infra/github/main.tf) | `shipyard-github` | a person, once | this repository's settings, and the two Actions secrets the deploy reads |
+| [`infra/github/`](infra/github/main.tf) | `shipyard-github` | a person, once | this repository's settings, and the Actions secret the deploy reads |
 
-This repository is public, so nothing that identifies the account or the operator is in it: the operator's address and the deploy role's ARN are Actions secrets, masked in the workflow's log, and the account's id is read from the caller's identity rather than written down.
+This repository is public, so nothing that identifies the account or an operator is in it: the deploy role's ARN is an Actions secret, masked in the workflow's log, and the account's id is read from the caller's identity rather than written down. The identity provider's address and the console's client id there are public by nature, and are written down (`infra/main.tf`, `infra/locals.tf`).
+
+### How a person is signed in
+
+| | |
+| --- | --- |
+| The console | goes to `identity.outright.io/oauth/authorize` (authorization code with PKCE, no client secret), is answered on `/auth/callback`, and redeems the code at `/oauth/token`. That path is the provider's alone: GitHub's returns come to `/`, so the two are never confused. |
+| Every call | carries the access token (fifteen minutes) as the bearer, on `/api/…` and in the socket's address. It is refreshed a minute before it expires with a refresh token that rotates on every use. |
+| `/api/…` | API Gateway's JWT authorizer verifies the token against the issuer's key set: signature, issuer, audience `shipyard`, expiry. |
+| The socket | has no authorizer (a fleet member connects to it with a token of its own), so the function verifies a console's token itself at `$connect` (`src/platform/jwt.ts`), by the same rules. |
+| Signing out | revokes the refresh token and ends the session at Outright Mental ID. |
+
+A fleet member is not a person and signs in to nothing: its enroll code, its own token, and GitHub's webhook signature are as they were.
+
+### Moving sign-in to Outright Mental ID: the rollout order
+
+This is done once, by the owner. There is no staging, and every merge to `main` is deployed and then pulled by every fleet member, so the switch is live the moment it merges. The change touches nothing a fleet member runs but one optional field of the shared protocol; members restart on the new commit as they do after any merge.
+
+**Before merging**
+
+1. Outright Mental ID is live at `https://identity.outright.io`: `/.well-known/openid-configuration` and `/.well-known/jwks.json` answer to anyone. API Gateway and the function both read them, and every `/api/…` call is a 401 while they cannot.
+   One thing to see for yourself first, because nothing here could try it: that an HTTP API JWT authorizer takes a token whose header says `typ: at+jwt`, as the provider's access tokens do. Point a JWT authorizer on any throwaway HTTP API at the issuer with audience `shipyard`, call it with one real access token, and expect a 200. If it answers 401, do not merge: every `/api/…` call would be refused.
+2. The client `shipyard` is registered there with the redirect address `https://shipyard.outright.io/auth/callback`, the allowed origin `https://shipyard.outright.io` (the console calls `/oauth/token` and `/oauth/revoke` from the browser), the post-logout address `https://shipyard.outright.io/`, and refresh tokens on.
+3. Every operator has an Outright Mental ID with access to Shipyard granted (or is an admin there). The old Cognito account carries nothing over.
+4. Nothing has been applied by hand yet. In particular `infra/bootstrap` and `infra/github` are NOT applied before the merge (see why below).
+
+**The merge**
+
+5. Merge to `main`. The Deploy workflow applies `infra/` as the deploy role, in one apply: the JWT authorizer is repointed in place, the function and `config.json` are given the issuer, the new console is uploaded, and the Cognito user pool, its client and its user, the sign-in pages' CloudFront distribution, certificate, DNS records, S3 objects and response headers policy are destroyed. The role still holds `cognito-idp:*`, `cloudfront:*`, `acm:*` and the `*.shipyard.outright.io` records at this point, and the destroy needs all of them.
+6. Deleting a CloudFront distribution is slow (it is disabled, then deleted), and the job stops at forty minutes. If it is cut short, run the workflow again from the Actions tab: the apply picks up where it stopped. If it says the state is locked, the cut-short run left its lock: `terraform -chdir=infra force-unlock <id>` with an administrator's credentials, then run it again.
+7. A console that was open across the deploy has the old code and an old token: reload it, and it signs in through Outright Mental ID.
+8. The function is updated in two calls, its environment and then its code, so for some seconds the old code runs with the new environment. `infra/lambda.tf` still sets the two variable names the old code will not start without (`SHIPYARD_COGNITO_ISSUER`, `SHIPYARD_COGNITO_CLIENT_ID`), so the fleet's calls, GitHub's webhooks and the tick are answered through that window; only consoles are refused, and they are reloading anyway. Delete those two lines in the next merge. GitHub does not send a failed webhook again on its own: after the deploy, look at the GitHub App's settings, Advanced, Recent deliveries, and redeliver any that failed during it.
+
+**Checking it**
+
+9. The workflow's last step has seen `/healthz` report the commit. Then, by hand: open the console in a private window (it goes to Outright Mental ID and comes back signed in, your call sign at the foot of the menu); the Fleet page shows the members online; `curl -i https://shipyard.outright.io/api/state` answers 401; `auth.shipyard.outright.io` no longer resolves.
+10. To go back before step 11, revert the merge: the old pool is recreated empty (a new invitation goes out), which is why the secret and the role's permissions are left alone until here.
+
+**After it works, by hand, in this order**
+
+11. `terraform -chdir=infra/github apply` (with `GITHUB_TOKEN` set, as that root's header says). It deletes the Actions secret `SHIPYARD_OPERATOR_EMAIL`, which nothing reads any more. Before the merge this would have failed every deploy: the old workflow refused to run without it.
+12. `terraform -chdir=infra/bootstrap apply`, with an administrator's credentials. It takes `cognito-idp:*` away from the deploy role. Applied before the merge's deploy had finished, the role could not have destroyed the pool. `cloudfront:*` and `acm:*` stay: the console's own distribution and certificate still need them.
+
+Nothing else is applied by hand. The old console's session is removed from a browser the first time the new console loads in it.
 
 ## Where things are
 
@@ -167,7 +210,7 @@ This repository is public, so nothing that identifies the account or the operato
 | `src/dashboard/` | the dashboard (the engine's field and inbox) and, in `console/`, the console around it |
 | `src/shared/` | what the platform, the fleet and the console all read: the protocol between them |
 | `src/*.ts` | Shipyard's engine |
-| `console/` | the sign-in pages, and the console's entry page |
+| `console/` | the console's entry page |
 | `infra/` | the three Terraform roots |
 | `design/` | how the engine works, and how its dashboard is built |
 

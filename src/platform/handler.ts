@@ -79,6 +79,8 @@ function awsSecrets(prefix: string): Secrets {
 }
 
 let platform: Platform | null = null;
+/** The console's token verifier, built the first time a console presents a token. */
+let verifier: Platform["verifyOperator"] | null = null;
 
 /** The platform, built once per container from the function's environment. */
 function awsPlatform(): Platform {
@@ -97,10 +99,12 @@ function awsPlatform(): Platform {
       // Not required: a function with nowhere to tell Signal tells it nothing.
       signalTellUrl: process.env["SIGNAL_TELL_URL"]?.trim() || null,
     },
-    verifyOperator: createJwtVerifier({
-      issuer: required("SHIPYARD_COGNITO_ISSUER"),
-      audience: required("SHIPYARD_COGNITO_CLIENT_ID"),
-    }),
+    // Built when a console first connects, not with the platform: the fleet's calls, GitHub's webhooks and the
+    // tick verify no person's token, so none of them depends on the identity variables being set.
+    verifyOperator: (token) => (verifier ??= createJwtVerifier({
+      issuer: required("SHIPYARD_ID_ISSUER"),
+      audience: required("SHIPYARD_ID_AUDIENCE"),
+    }))(token),
     log: (line) => console.log(line),
   };
   return platform;

@@ -119,6 +119,8 @@ export class ShipyardApp extends LitElement {
     const counts = noticeCounts(fleetNotices(view, this.store?.now() ?? Date.now()));
     const org = view.github.org;
     const release = shortCommit(view.release);
+    // By call sign where the operator has one, else by address.
+    const who = view.operatorCallSign || view.operatorEmail;
     return html`
       <aside class="console-side" aria-label="Shipyard">
         <div class="console-brand" title="Shipyard${org ? ` · ${org}` : ''}">
@@ -140,7 +142,7 @@ export class ShipyardApp extends LitElement {
             </button>`)}
         </nav>
         <div class="console-foot">
-          ${view.operatorEmail ? html`<div class="console-who" title="Signed in as ${view.operatorEmail}">${view.operatorEmail}</div>` : nothing}
+          ${who ? html`<div class="console-who" title="Signed in as ${who}${view.operatorCallSign && view.operatorEmail ? ` (${view.operatorEmail})` : ''}">${who}</div>` : nothing}
           ${release ? html`<div class="console-who console-release" title="The commit Shipyard runs">${release}</div>` : nothing}
           <button class="console-item" type="button" title="Sign out" @click=${() => this._signOut()}>
             ${icons.signOut()}<span class="console-item-text">Sign out</span>

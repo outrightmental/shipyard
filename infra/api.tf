@@ -1,5 +1,5 @@
-# The HTTP API: the console's calls (/api/…, behind the Cognito JWT
-# authorizer), the fleet's (/enroll and /fleet/…, each with a credential of its
+# The HTTP API: the console's calls (/api/…, behind the JWT authorizer, which
+# takes Outright Mental ID's access tokens for this client), the fleet's (/enroll and /fleet/…, each with a credential of its
 # own that the function checks) and the webhooks (/hooks/…, signed by their own
 # secret). Reached through CloudFront on the console's origin (console.tf), so
 # the browser makes no cross-origin call; the raw execute-api hostname answers
@@ -18,16 +18,28 @@ resource "aws_apigatewayv2_integration" "http" {
   timeout_milliseconds   = 29000
 }
 
-resource "aws_apigatewayv2_authorizer" "cognito" {
+# Outright Mental ID's access tokens. API Gateway reads the issuer's
+# /.well-known/openid-configuration for its jwks_uri, verifies the RS256
+# signature, and checks iss, aud (this client's id), exp, nbf and iat. Whether
+# a person may open Shipyard is decided at the issuer: it issues a token with
+# this audience only to an account that was granted access, so no list of
+# operators is kept here.
+resource "aws_apigatewayv2_authorizer" "identity" {
   api_id           = aws_apigatewayv2_api.http.id
   authorizer_type  = "JWT"
   identity_sources = ["$request.header.Authorization"]
-  name             = "cognito"
+  name             = "outright-mental-id"
 
   jwt_configuration {
-    audience = [aws_cognito_user_pool_client.console.id]
-    issuer   = "https://cognito-idp.${local.aws_region}.amazonaws.com/${aws_cognito_user_pool.console.id}"
+    audience = [local.identity_client_id]
+    issuer   = var.identity_issuer
   }
+}
+
+# The authorizer that took Cognito's tokens, changed in place: the route never goes without one.
+moved {
+  from = aws_apigatewayv2_authorizer.cognito
+  to   = aws_apigatewayv2_authorizer.identity
 }
 
 # The console: only a signed-in operator.
@@ -36,7 +48,7 @@ resource "aws_apigatewayv2_route" "api" {
   route_key          = "ANY /api/{proxy+}"
   target             = "integrations/${aws_apigatewayv2_integration.http.id}"
   authorization_type = "JWT"
-  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+  authorizer_id      = aws_apigatewayv2_authorizer.identity.id
 }
 
 # The routes with no operator's JWT. Each proves itself to the function:

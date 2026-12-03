@@ -1,4 +1,5 @@
-# The WebSocket API: the consoles (a Cognito id token on $connect) and the
+# The WebSocket API: the consoles (an Outright Mental ID access token on
+# $connect, verified by the function: this API has no authorizer) and the
 # fleet members (their own token on $connect), at its own hostname. It is the
 # push channel only: every event a member's engines emit reaches the consoles
 # through it, and an operator's decision reaches the member it is for. A

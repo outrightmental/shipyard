@@ -190,3 +190,14 @@ export function createJwtVerifier(options: JwtVerifierOptions): (token: string) 
 export function operatorFromClaims(claims: Record<string, unknown> | undefined | null): Operator | null {
   return operatorOf(claims);
 }
+
+/**
+ * The claims API Gateway's authorizer verified, kept only when they are an
+ * access token issued to this client. The authorizer checks `aud` and looks at
+ * `client_id` only when a token has no `aud`, so a token another client was
+ * issued with this audience would pass it: refused here, as the socket's
+ * `$connect` refuses it, so both doors take the same tokens.
+ */
+export function claimsForClient(claims: Record<string, unknown> | undefined | null, audience: string): Record<string, unknown> | null {
+  return claims && claims["client_id"] === audience ? claims : null;
+}

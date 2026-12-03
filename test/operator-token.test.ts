@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { createJwtVerifier, JWKS_REFETCH_FLOOR_MS, operatorFromClaims } from "../src/platform/jwt.js";
+import { claimsForClient, createJwtVerifier, JWKS_REFETCH_FLOOR_MS, operatorFromClaims } from "../src/platform/jwt.js";
 
 /**
  * The tokens a console presents: Outright Mental ID access tokens, verified
@@ -275,4 +275,13 @@ test("what API Gateway's authorizer hands the function names the same operator",
   // Claims with no client named are not an access token's.
   assert.equal(operatorFromClaims({ sub: "om_01HZXOPERATOR", email: "operator@example.com" }), null);
   assert.equal(operatorFromClaims(null), null);
+});
+
+test("the HTTP API takes only an access token issued to this client, as the socket does", () => {
+  // API Gateway checks aud and ignores client_id when aud is present: another client's token with this audience passes it.
+  const ours = { sub: "om_01HZXOPERATOR", aud: "shipyard", client_id: "shipyard" };
+  assert.deepEqual(claimsForClient(ours, "shipyard"), ours);
+  assert.equal(claimsForClient({ ...ours, client_id: "another-product" }, "shipyard"), null);
+  assert.equal(claimsForClient({ sub: "om_01HZXOPERATOR", aud: "shipyard" }, "shipyard"), null);
+  assert.equal(claimsForClient(null, "shipyard"), null);
 });

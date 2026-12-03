@@ -37,6 +37,21 @@ test("the function answers what needs no person's token with the identity variab
   }
 });
 
+test("a console's call with another client's token is refused, though the authorizer passed it", async () => {
+  const machine = { SHIPYARD_TABLE: "table", SHIPYARD_WS_ENDPOINT: "https://ws.invalid/prod", SHIPYARD_SSM_PREFIX: "/shipyard/", SHIPYARD_PUBLIC_URL: "https://shipyard.test", SHIPYARD_PUBLIC_WS: "wss://ws.shipyard.test", SHIPYARD_ID_ISSUER: "https://identity.test", SHIPYARD_ID_AUDIENCE: "shipyard" };
+  const before = { ...process.env };
+  Object.assign(process.env, machine, { AWS_REGION: "us-east-1" });
+  try {
+    const { handler } = await import("../src/platform/handler.js");
+    const claims = { sub: "om_01HZXOPERATOR", aud: "shipyard", client_id: "another-product" };
+    const answer = await handler({ rawPath: "/api/state", requestContext: { http: { method: "GET", path: "/api/state" }, authorizer: { jwt: { claims } } } }) as { statusCode: number };
+    assert.equal(answer.statusCode, 401);
+  } finally {
+    for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
+    Object.assign(process.env, before);
+  }
+});
+
 test("every variable the function will not start without is set in its environment", () => {
   const names = environmentNames();
   const handler = read("src", "platform", "handler.ts");

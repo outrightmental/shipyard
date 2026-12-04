@@ -278,6 +278,16 @@ async function bounded<T>(ask: (signal: AbortSignal) => Promise<T>, timeoutMs: n
   }
 }
 
+/**
+ * The region an API Gateway address is in, read from its own host
+ * (`<id>.execute-api.<region>.amazonaws.com`), or null for any other host. A
+ * request is signed for the region of the API it goes to, which need not be
+ * the region the function runs in.
+ */
+function apiRegion(url: string): string | null {
+  return /^[a-z0-9]+\.execute-api\.([a-z0-9-]+)\.amazonaws\.com$/.exec(new URL(url).hostname)?.[1] ?? null;
+}
+
 /** What Signal's answer is read for: nothing of it is kept or logged. */
 type Answer = "taken" | "refused" | "unread";
 
@@ -351,7 +361,7 @@ export async function tellSignalQuota(p: Platform, member: QuotaMember, events: 
           body,
           service: SIGNAL_TELL_SERVICE,
           headers: { "content-type": "application/json" },
-          credentials,
+          credentials: { ...credentials, region: apiRegion(url) ?? credentials.region },
           nowMs,
         }),
         body,

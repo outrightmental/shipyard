@@ -363,6 +363,18 @@ test("the role is asked for with each telling, so credentials that turn up or ch
   assert.equal("x-amz-security-token" in second.headers, false);
 });
 
+test("a request to an API Gateway address is signed for the API's region, not the function's", async () => {
+  const url = "https://a1b2c3d4e5.execute-api.us-west-2.amazonaws.com/role/tell/shipyard";
+  const t = tellingPlatform({ url });
+  t.onFetch((each) => (each === url ? KEPT : undefined));
+  const atlas = await enrollMachine(t, "max-1");
+  await post(t, atlas.token, [reading(t, BOTH)]);
+  const sent = told(t);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.url, url);
+  assert.match(sent[0]!.headers["authorization"]!, /Credential=AKIDEXAMPLE\/20261115\/us-west-2\/execute-api\/aws4_request/);
+});
+
 test("the signature is AWS's own: the worked example of its Signature Version 4 test suite, reproduced", () => {
   // The `post-vanilla` request: AWS's example credentials, and the signature AWS publishes for them.
   const headers = signedHeaders({

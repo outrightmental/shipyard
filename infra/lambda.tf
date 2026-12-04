@@ -126,7 +126,7 @@ resource "aws_lambda_function" "platform" {
       # Where Signal is told the fleet's Claude quota readings (src/platform/signal.ts):
       # the route's address at Signal's API, signed for as the function's role.
       # Empty when the telling is switched off, and then the function sends nothing.
-      SIGNAL_TELL_URL = one([for parameter in data.aws_ssm_parameter.signal_tell_url : "${nonsensitive(parameter.value)}shipyard"])
+      SIGNAL_TELL_URL = var.tell_signal ? "${nonsensitive(data.aws_ssm_parameter.signal_tell_url[0].value)}shipyard" : ""
       NODE_OPTIONS    = "--enable-source-maps"
     }
   }

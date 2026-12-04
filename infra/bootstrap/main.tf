@@ -191,6 +191,14 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["route53:ListHostedZones", "route53:ListHostedZonesByName", "route53:GetChange"]
     resources = ["*"]
   }
+  # Where the function tells Signal, and the route its role may invoke: two
+  # plain strings Signal publishes (outrightmental/operations), which the
+  # stack reads (../lambda.tf). Read only, and nothing else of Signal's.
+  statement {
+    sid       = "SignalTellAddress"
+    actions   = ["ssm:GetParameter"]
+    resources = ["arn:aws:ssm:${local.regional}:parameter/signal/tell-by-role/*"]
+  }
   statement {
     sid       = "ReadAccount"
     actions   = ["sts:GetCallerIdentity", "iam:GetOpenIDConnectProvider"]

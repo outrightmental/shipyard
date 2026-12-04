@@ -84,10 +84,10 @@ variable "identity_issuer" {
   }
 }
 
-variable "signal_tell_url" {
-  description = "Where the function tells Signal each fleet member's reading of its Claude account's quota (src/platform/signal.ts). Empty to tell it nothing. The token that goes with it is never here: the operator writes it to SSM as a SecureString, /shipyard/signal-tell-token."
-  type        = string
-  default     = "https://signal.outright.io/tell/shipyard"
+variable "tell_signal" {
+  description = "Whether the function tells Signal each fleet member's reading of its Claude account's quota (src/platform/signal.ts). It tells as the role it runs as, with no token, at the address Signal's own Terraform publishes in SSM (/signal/tell-by-role/url), so no address is typed here. False switches the telling off: the two parameters are not read, the function is given no address and its role no leave to call Signal."
+  type        = bool
+  default     = true
 }
 
 variable "release_sha" {

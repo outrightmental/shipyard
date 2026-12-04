@@ -53,15 +53,39 @@ data "aws_iam_policy_document" "platform" {
   }
 
   # The GitHub App's credentials: written once, when the operator connects
-  # GitHub in the console, and read to sign the app's requests. The token
-  # Signal made for Shipyard is read here too (signal-tell-token, written by
-  # the operator as a SecureString under the account's default SSM key, as the
-  # App's credentials are): this statement already covers it, by the prefix.
+  # GitHub in the console, and read to sign the app's requests.
   statement {
     sid       = "Secrets"
     actions   = ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"]
     resources = ["arn:aws:ssm:${local.aws_region}:${local.aws_account_id}:parameter${local.ssm_prefix}*"]
   }
+
+  # Telling Signal the fleet's Claude quota readings (src/platform/signal.ts):
+  # the one route of Signal's API this role may call, and what lets it. The
+  # function signs the call as this role, so there is no token to keep.
+  dynamic "statement" {
+    for_each = data.aws_ssm_parameter.signal_tell_arn
+    content {
+      sid       = "TellSignal"
+      actions   = ["execute-api:Invoke"]
+      resources = ["${nonsensitive(statement.value.value)}shipyard"]
+    }
+  }
+}
+
+# Where Signal takes a call signed as a role, and the ARN of that route: two
+# plain parameters Signal's own Terraform writes (outrightmental/operations),
+# in this account. Each ends in "/role/tell/", and the caller's name is added
+# here. Signal's Terraform is applied first: a plan here fails until the two
+# parameters exist (or var.tell_signal is false, and they are not read).
+data "aws_ssm_parameter" "signal_tell_url" {
+  count = var.tell_signal ? 1 : 0
+  name  = "/signal/tell-by-role/url"
+}
+
+data "aws_ssm_parameter" "signal_tell_arn" {
+  count = var.tell_signal ? 1 : 0
+  name  = "/signal/tell-by-role/arn"
 }
 
 resource "aws_iam_role_policy" "platform" {
@@ -99,10 +123,10 @@ resource "aws_lambda_function" "platform" {
       SHIPYARD_PUBLIC_URL  = "https://${var.console_host}"
       SHIPYARD_PUBLIC_WS   = "wss://${var.ws_host}"
       SHIPYARD_RELEASE_SHA = var.release_sha
-      # Where Signal is told the fleet's Claude quota readings (src/platform/signal.ts).
-      # With no token in SSM under signal-tell-token, the function sends nothing,
-      # and asks SSM for one once in five minutes.
-      SIGNAL_TELL_URL = var.signal_tell_url
+      # Where Signal is told the fleet's Claude quota readings (src/platform/signal.ts):
+      # the route's address at Signal's API, signed for as the function's role.
+      # Empty when the telling is switched off, and then the function sends nothing.
+      SIGNAL_TELL_URL = var.tell_signal ? "${nonsensitive(data.aws_ssm_parameter.signal_tell_url[0].value)}shipyard" : ""
       NODE_OPTIONS    = "--enable-source-maps"
     }
   }

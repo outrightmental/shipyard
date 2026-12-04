@@ -1,13 +1,15 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { AwsCredentials } from "./sigv4.js";
 import type { Table } from "./store.js";
 
 /**
  * Everything the platform reaches outside itself, in one place.
  *
  * The function's handler builds one of these from its environment (the table,
- * API Gateway's connection management, SSM, `fetch`); the tests build one from
- * a table in memory, a list that remembers what was pushed, and a `fetch` that
- * plays GitHub. Nothing else in src/platform/ names AWS.
+ * API Gateway's connection management, SSM, `fetch`, the credentials of the
+ * role it runs as); the tests build one from a table in memory, a list that
+ * remembers what was pushed, and a `fetch` that plays GitHub. Nothing else in
+ * src/platform/ reaches AWS but through it.
  */
 export interface Platform {
   table: Table;
@@ -15,6 +17,12 @@ export interface Platform {
   secrets: Secrets;
   /** For GitHub's API, Outright Mental ID's key set and the telling of Signal. */
   fetch: typeof fetch;
+  /**
+   * What the platform signs a request to AWS as (signal.ts): the credentials of
+   * the role the function runs as, and its region. Null where there is no role,
+   * on a desk or in a test, and then nothing is signed or sent.
+   */
+  credentials(): AwsCredentials | null;
   /** Epoch millis. */
   now(): number;
   /** `bytes` random bytes, as hex. */
@@ -34,7 +42,8 @@ export interface PlatformSettings {
   publicWs: string;
   /**
    * Where Signal is told each member's reading of its Claude account's quota
-   * (signal.ts): https://signal.outright.io/tell/shipyard. Null when the
+   * (signal.ts): the route of Signal's API that takes a call signed as a role,
+   * at the API's own address, ending /role/tell/shipyard. Null when the
    * function is given none, and then nothing is told.
    */
   signalTellUrl: string | null;
@@ -46,7 +55,7 @@ export interface Sockets {
   post(connectionId: string, message: unknown): Promise<boolean>;
 }
 
-/** The secrets the platform keeps out of its table: the GitHub App's credentials, and the token Signal made for it. */
+/** The secrets the platform keeps out of its table: the GitHub App's credentials. */
 export interface Secrets {
   get(name: string): Promise<string | null>;
   put(name: string, value: string): Promise<void>;

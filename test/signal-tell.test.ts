@@ -4,20 +4,27 @@ import {
   SIGNAL_MAX_ANSWER_BYTES,
   SIGNAL_MAX_WINDOWS,
   SIGNAL_RETELL_AFTER_MS,
+  SIGNAL_TELL_SERVICE,
   SIGNAL_TELL_TIMEOUT_MS,
-  SIGNAL_TELL_TOKEN,
-  SIGNAL_TOKEN_ASK_AGAIN_MS,
   freshQuotaReading,
 } from "../src/platform/signal.js";
+import { signedHeaders, type AwsCredentials } from "../src/platform/sigv4.js";
 import { call, enrollMachine, event, testPlatform, type TestPlatform } from "./platform-helpers.js";
 
 // Telling Signal (src/platform/signal.ts): a fleet member's live reading of
 // its Claude account's quota, passed on from the events route. Signal is a
 // `fetch` the test answers; nothing here reaches a network.
 
-const TELL_URL = "https://signal.test/tell/shipyard";
-/** Shaped as Signal makes one, and no token of anything. */
-const TOKEN = `stk_${"0f".repeat(24)}`;
+const TELL_URL = "https://signal.test/role/tell/shipyard";
+/** A role's credentials in shape, and nobody's: the key id is AWS's own example. */
+const ROLE: AwsCredentials = {
+  accessKeyId: "AKIDEXAMPLE",
+  secretAccessKey: `not-a-key-${"0f".repeat(15)}`,
+  sessionToken: `not-a-session-${"1e".repeat(20)}`,
+  region: "us-east-1",
+};
+/** What of the role must never reach a log. */
+const ROLE_SECRETS = [ROLE.accessKeyId, ROLE.secretAccessKey, ROLE.sessionToken!];
 const START = Date.parse("2026-11-15T12:00:00Z");
 const FIVE_HOUR_RESET = Date.parse("2026-11-15T15:00:00Z");
 const WEEKLY_RESET = Date.parse("2026-11-19T09:00:00Z");
@@ -33,12 +40,12 @@ interface Told {
 /** What Signal answers a call whose one reading it kept (its costs/quota.mjs). */
 const KEPT = { ok: true, readings: 1, checks: 0, repeated: 0, superseded: 0, unmatched: [], refused: [], dropped: [] };
 
-/** A platform that has somewhere to tell Signal and the token to tell it with. */
-function tellingPlatform(options: { url?: string | null; token?: string | null } = {}): TestPlatform {
+/** A platform that has somewhere to tell Signal and a role to tell it as. */
+function tellingPlatform(options: { url?: string | null; role?: AwsCredentials | null } = {}): TestPlatform {
   const t = testPlatform();
   t.p.settings.signalTellUrl = options.url === undefined ? TELL_URL : options.url;
-  const token = options.token === undefined ? TOKEN : options.token;
-  if (token !== null) t.secrets.set(SIGNAL_TELL_TOKEN, token);
+  const role = options.role === undefined ? ROLE : options.role;
+  t.p.credentials = () => role;
   t.onFetch((url) => (url === TELL_URL ? KEPT : undefined));
   return t;
 }
@@ -87,8 +94,24 @@ test("a member's live reading is told to Signal: every window, the member, and n
   const request = requests[0]!;
   assert.equal(request.url, TELL_URL);
   assert.equal(request.method, "POST");
-  assert.equal(request.headers["authorization"], `Bearer ${TOKEN}`);
   assert.equal(request.headers["content-type"], "application/json");
+
+  // Signed as the role, for API Gateway, at the platform's own clock: no token of any kind.
+  assert.match(
+    request.headers["authorization"]!,
+    /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/20261115\/us-east-1\/execute-api\/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, Signature=[0-9a-f]{64}$/,
+  );
+  assert.equal(request.headers["x-amz-date"], "20261115T120000Z");
+  assert.equal(request.headers["x-amz-security-token"], ROLE.sessionToken);
+  assert.ok(!request.headers["authorization"]!.includes("Bearer"));
+  assert.ok(!JSON.stringify(request).includes(ROLE.secretAccessKey), "the secret key signs and is never sent");
+  assert.deepEqual(Object.keys(request.headers).sort(), ["authorization", "content-type", "x-amz-date", "x-amz-security-token"]);
+  // The signature is over the very body that was sent.
+  const sent = t.fetched.find((each) => each.url === TELL_URL)!;
+  assert.equal(request.headers["authorization"], signedHeaders({
+    method: "POST", url: TELL_URL, body: sent.body, service: SIGNAL_TELL_SERVICE,
+    headers: { "content-type": "application/json" }, credentials: ROLE, nowMs: START,
+  })["authorization"]);
   assert.deepEqual(request.body, {
     at: "2026-11-15T12:00:00.000Z",
     quotas: [{
@@ -284,19 +307,31 @@ test("no more windows are sent than Signal takes, and none under a name it would
   assert.ok(Object.keys(sent).every((id) => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)));
 });
 
-test("with no token, or nowhere to tell, nothing is sent, kept or said", async () => {
-  for (const options of [{ token: null }, { token: "   " }, { url: null }, { url: "" }, { url: "http://signal.test/tell/shipyard" }, { url: "not an address" }]) {
+test("with no role to tell as, or nowhere to tell, nothing is asked for, read, sent, kept or said", async () => {
+  const nowhere = [
+    { role: null },
+    { url: null },
+    { url: "" },
+    { url: "http://signal.test/role/tell/shipyard" },
+    { url: `${TELL_URL}?as=another` },
+    { url: "not an address" },
+  ];
+  for (const options of nowhere) {
     const t = tellingPlatform(options);
     const atlas = await enrollMachine(t, "max-1");
     let asked = 0;
     const get = t.p.secrets.get.bind(t.p.secrets);
-    t.p.secrets.get = async (name) => { if (name === SIGNAL_TELL_TOKEN) asked++; return get(name); };
+    t.p.secrets.get = async (name) => { asked++; return get(name); };
+    let read = 0;
+    const tableGet = t.table.get.bind(t.table);
+    t.table.get = async (pk, sk) => { if (pk.startsWith("TOLD#")) read++; return tableGet(pk, sk); };
+
     const res = await post(t, atlas.token, [reading(t, BOTH)]);
     assert.equal(res.status, 200, JSON.stringify(options));
-    // A second reading, a minute on: the token is not asked for again.
     t.advance(MINUTE);
     assert.equal((await post(t, atlas.token, [reading(t, BOTH)])).status, 200);
-    assert.equal(asked, "token" in options ? 1 : 0, `asked for the token ${asked} times: ${JSON.stringify(options)}`);
+    assert.equal(asked, 0, `a secret was asked for: ${JSON.stringify(options)}`);
+    assert.equal(read, 0, `what was told was read: ${JSON.stringify(options)}`);
     assert.deepEqual(told(t), [], JSON.stringify(options));
     assert.deepEqual(t.fetched, [], "no request of any kind was made");
     assert.equal(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null);
@@ -304,41 +339,74 @@ test("with no token, or nowhere to tell, nothing is sent, kept or said", async (
   }
 });
 
-test("a token that is not there is asked for once in five minutes, and one written is found when it is asked for again", async () => {
-  const t = tellingPlatform({ token: null });
+test("the role is asked for with each telling, so credentials that turn up or change are the ones signed with", async () => {
+  const t = tellingPlatform({ role: null });
   const atlas = await enrollMachine(t, "max-1");
-  let asked = 0;
-  const get = t.p.secrets.get.bind(t.p.secrets);
-  t.p.secrets.get = async (name) => { if (name === SIGNAL_TELL_TOKEN) asked++; return get(name); };
-  let read = 0;
-  const tableGet = t.table.get.bind(t.table);
-  t.table.get = async (pk, sk) => { if (pk.startsWith("TOLD#")) read++; return tableGet(pk, sk); };
-
   await post(t, atlas.token, [reading(t, BOTH)]);
-  assert.equal(asked, 1);
-
-  // The operator writes the token; the function has just been told there is none.
-  t.secrets.set(SIGNAL_TELL_TOKEN, TOKEN);
-  for (let minute = 1; minute < SIGNAL_TOKEN_ASK_AGAIN_MS / MINUTE; minute++) {
-    t.advance(MINUTE);
-    await post(t, atlas.token, [reading(t, BOTH)]);
-  }
-  assert.equal(asked, 1, "a missing token is not asked for with every reading");
-  assert.equal(read, 0, "and nothing is read of what was told");
   assert.deepEqual(t.fetched, []);
-  assert.deepEqual(t.logs.filter((line) => line.includes("signal")), []);
 
+  // No back-off to wait out: the next reading is told as the role the platform now has.
+  t.p.credentials = () => ROLE;
   t.advance(MINUTE);
   await post(t, atlas.token, [reading(t, BOTH)]);
-  assert.equal(asked, 2);
-  assert.equal(told(t).length, 1, "five minutes on the token is found and the reading told");
-  assert.equal(told(t)[0]!.headers["authorization"], `Bearer ${TOKEN}`);
+  assert.equal(told(t).length, 1);
+  assert.match(told(t)[0]!.headers["authorization"]!, /Credential=AKIDEXAMPLE\/20261115\/us-east-1\/execute-api\/aws4_request/);
 
-  // Found, it is asked for as any secret is: the store's own memory keeps it.
+  // Long-lived credentials carry no session token, and none is sent or signed.
+  const { sessionToken: _sessionToken, ...longLived } = ROLE;
+  t.p.credentials = () => ({ ...longLived, accessKeyId: "AKIDANOTHER", region: "eu-west-1" });
   t.advance(MINUTE);
   await post(t, atlas.token, [reading(t, { ...BOTH, five_hour: { usedPercent: 60, resetsAtMs: FIVE_HOUR_RESET } })]);
-  assert.equal(asked, 3);
-  assert.equal(told(t).length, 2);
+  const second = told(t)[1]!;
+  assert.match(second.headers["authorization"]!, /Credential=AKIDANOTHER\/20261115\/eu-west-1\/execute-api\/aws4_request, SignedHeaders=content-type;host;x-amz-date, /);
+  assert.equal(second.headers["x-amz-date"], "20261115T120200Z");
+  assert.equal("x-amz-security-token" in second.headers, false);
+});
+
+test("the signature is AWS's own: the worked example of its Signature Version 4 test suite, reproduced", () => {
+  // The `post-vanilla` request: AWS's example credentials, and the signature AWS publishes for them.
+  const headers = signedHeaders({
+    method: "POST",
+    url: "https://example.amazonaws.com/",
+    body: "",
+    service: "service",
+    credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", region: "us-east-1" },
+    nowMs: Date.parse("2015-08-30T12:36:00Z"),
+  });
+  assert.equal(headers["x-amz-date"], "20150830T123600Z");
+  assert.equal(
+    headers["authorization"],
+    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b",
+  );
+  assert.equal("host" in headers, false, "fetch writes Host itself");
+});
+
+test("everything handed to the signer is signed, and what it cannot sign rightly it refuses", () => {
+  const request = {
+    method: "POST", url: TELL_URL, body: "{}", service: SIGNAL_TELL_SERVICE,
+    headers: { "Content-Type": "application/json" }, credentials: ROLE, nowMs: START,
+  };
+  const headers = signedHeaders(request);
+  assert.equal(headers["content-type"], "application/json", "a header's name is sent as it was signed");
+  const signature = headers["authorization"];
+  for (const other of [
+    { ...request, body: "{ }" },
+    { ...request, url: "https://signal.test/role/tell/another" },
+    { ...request, url: "https://other.test/role/tell/shipyard" },
+    { ...request, method: "PUT" },
+    { ...request, service: "lambda" },
+    { ...request, headers: { "content-type": "text/plain" } },
+    { ...request, nowMs: START + 1_000 },
+    { ...request, credentials: { ...ROLE, region: "us-west-2" } },
+    { ...request, credentials: { ...ROLE, secretAccessKey: "another" } },
+    { ...request, credentials: { ...ROLE, sessionToken: "another" } },
+  ]) {
+    assert.notEqual(signedHeaders(other)["authorization"], signature, JSON.stringify({ ...other, credentials: undefined }));
+  }
+  assert.throws(() => signedHeaders({ ...request, url: `${TELL_URL}?x=1` }), /no query string/);
+  for (const missing of ["accessKeyId", "secretAccessKey", "region"] as const) {
+    assert.throws(() => signedHeaders({ ...request, credentials: { ...ROLE, [missing]: "" } }), /no credentials/);
+  }
 });
 
 test("a reading Signal answers 200 to and did not take is not kept as told, and the log says so", async () => {
@@ -379,7 +447,7 @@ test("a reading Signal answers 200 to and did not take is not kept as told, and 
     `signal tell ${atlas.memberId}: answer unread`,
   ]);
   const logged = t.logs.join("\n");
-  for (const secret of [TOKEN, "stk_", "Bearer", "signal.test", "/tell/", "secret-in-an-answer", "readAt", "ahead", "max-1"]) {
+  for (const secret of [...ROLE_SECRETS, "AWS4", "Credential", "signal.test", "/tell/", "secret-in-an-answer", "readAt", "ahead", "max-1"]) {
     assert.ok(!logged.includes(secret), `the log holds ${secret}`);
   }
 
@@ -412,12 +480,11 @@ test("an answer that comes slowly is given the same bound as the request", async
   assert.equal(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null);
 });
 
-test("a post with no reading in it asks for no token and reads nothing", async () => {
+test("a post with no reading in it asks for no credentials and reads nothing", async () => {
   const t = tellingPlatform();
   const atlas = await enrollMachine(t, "max-1");
   let asked = 0;
-  const get = t.p.secrets.get.bind(t.p.secrets);
-  t.p.secrets.get = async (name) => { asked++; return get(name); };
+  t.p.credentials = () => { asked++; return ROLE; };
   const res = await post(t, atlas.token, [event("log-message", { message: "thinking" }), event("iteration-start", { engineIndex: 0 })]);
   assert.equal(res.status, 200);
   assert.equal(asked, 0);
@@ -428,11 +495,12 @@ test("a Signal that refuses, fails or cannot be reached never fails the member's
   const t = tellingPlatform();
   const atlas = await enrollMachine(t, "max-1");
   const answers: Array<() => Response> = [
-    () => new Response(JSON.stringify({ error: `no such token ${TOKEN}`, hint: "secret-in-an-answer" }), { status: 401 }),
+    // API Gateway's answer to a role that may not call the route, naming the role and the route.
+    () => new Response(JSON.stringify({ Message: `User: arn:aws:sts::000000000000:assumed-role/secret-in-an-answer is not authorized to perform: execute-api:Invoke on ${TELL_URL}` }), { status: 403 }),
     () => new Response("upstream fell over: secret-in-an-answer", { status: 502 }),
-    () => { throw new TypeError(`fetch failed: connect ECONNREFUSED ${TELL_URL} with ${TOKEN}`); },
-    () => { throw Object.assign(new Error("odd"), { name: `Bearer ${TOKEN}` }); },
-    () => { throw `a string that holds ${TOKEN}`; },
+    () => { throw new TypeError(`fetch failed: connect ECONNREFUSED ${TELL_URL} with ${ROLE.sessionToken}`); },
+    () => { throw Object.assign(new Error("odd"), { name: `AWS4 ${ROLE.secretAccessKey}` }); },
+    () => { throw `a string that holds ${ROLE.secretAccessKey}`; },
   ];
   let n = 0;
   t.onFetch(() => answers[n++]!());
@@ -448,14 +516,14 @@ test("a Signal that refuses, fails or cannot be reached never fails the member's
 
   const lines = t.logs.filter((line) => line.startsWith("signal tell"));
   assert.deepEqual(lines, [
-    `signal tell ${atlas.memberId}: HTTP 401`,
+    `signal tell ${atlas.memberId}: HTTP 403`,
     `signal tell ${atlas.memberId}: HTTP 502`,
     `signal tell ${atlas.memberId}: TypeError`,
     `signal tell ${atlas.memberId}: Error`,
     `signal tell ${atlas.memberId}: Error`,
   ]);
   const logged = t.logs.join("\n");
-  for (const secret of [TOKEN, "stk_", "Bearer", "signal.test", "/tell/", "secret-in-an-answer", "ECONNREFUSED", "usedPct", "max-1"]) {
+  for (const secret of [...ROLE_SECRETS, "AWS4", "Credential", "assumed-role", "signal.test", "/tell/", "secret-in-an-answer", "ECONNREFUSED", "usedPct", "max-1"]) {
     assert.ok(!logged.includes(secret), `the log holds ${secret}`);
   }
 
@@ -465,18 +533,33 @@ test("a Signal that refuses, fails or cannot be reached never fails the member's
   assert.notEqual(await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"), null);
 });
 
-test("a table or a secret store that fails under the telling does not fail the post either", async () => {
+test("a table, or credentials, that fail under the telling do not fail the post either", async () => {
   const t = tellingPlatform();
   const atlas = await enrollMachine(t, "max-1");
-  const get = t.p.secrets.get.bind(t.p.secrets);
-  t.p.secrets.get = async (name) => {
-    if (name === SIGNAL_TELL_TOKEN) throw Object.assign(new Error(`AccessDenied on /shipyard/${name}`), { name: "AccessDeniedException" });
-    return get(name);
+  const tableGet = t.table.get.bind(t.table);
+  t.table.get = async (pk, sk) => {
+    if (pk.startsWith("TOLD#")) throw Object.assign(new Error(`AccessDenied on ${pk}`), { name: "AccessDeniedException" });
+    return tableGet(pk, sk);
   };
   const res = await post(t, atlas.token, [reading(t, BOTH)]);
   assert.equal(res.status, 200);
+  t.table.get = tableGet;
+
+  // Credentials that cannot be read, and ones that cannot be signed with.
+  t.advance(MINUTE);
+  t.p.credentials = () => { throw new RangeError(`no role: ${ROLE.secretAccessKey}`); };
+  assert.equal((await post(t, atlas.token, [reading(t, BOTH)])).status, 200);
+  t.advance(MINUTE);
+  t.p.credentials = () => ({ ...ROLE, region: "" });
+  assert.equal((await post(t, atlas.token, [reading(t, BOTH)])).status, 200);
+
   assert.deepEqual(told(t), []);
-  assert.deepEqual(t.logs.filter((line) => line.startsWith("signal tell")), [`signal tell ${atlas.memberId}: AccessDeniedException`]);
+  assert.deepEqual(t.logs.filter((line) => line.startsWith("signal tell")), [
+    `signal tell ${atlas.memberId}: AccessDeniedException`,
+    `signal tell ${atlas.memberId}: RangeError`,
+    `signal tell ${atlas.memberId}: Error`,
+  ]);
+  assert.ok(!t.logs.join("\n").includes(ROLE.secretAccessKey));
 });
 
 test("a Signal that never answers holds a member's post for the bound and no longer", async () => {

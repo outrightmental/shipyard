@@ -7,6 +7,7 @@ import { pushToFleet } from "./fleet.js";
 import { handleHttp, type HttpRequest } from "./http.js";
 import { claimsForClient, createJwtVerifier } from "./jwt.js";
 import { cachedSecrets, randomHex, type Platform, type Secrets, type Sockets } from "./platform.js";
+import type { AwsCredentials } from "./sigv4.js";
 import { DynamoTable } from "./store.js";
 import { tick } from "./tick.js";
 import { handleSocket } from "./ws.js";
@@ -78,6 +79,20 @@ function awsSecrets(prefix: string): Secrets {
   };
 }
 
+/**
+ * The role the function runs as, as Lambda hands it to the function: its
+ * short-lived credentials and its region. Read when asked, never kept or
+ * logged. Null when the environment holds none.
+ */
+function roleCredentials(): AwsCredentials | null {
+  const accessKeyId = process.env["AWS_ACCESS_KEY_ID"] ?? "";
+  const secretAccessKey = process.env["AWS_SECRET_ACCESS_KEY"] ?? "";
+  const region = process.env["AWS_REGION"] ?? "";
+  if (accessKeyId === "" || secretAccessKey === "" || region === "") return null;
+  const sessionToken = process.env["AWS_SESSION_TOKEN"] ?? "";
+  return { accessKeyId, secretAccessKey, region, ...(sessionToken !== "" ? { sessionToken } : {}) };
+}
+
 let platform: Platform | null = null;
 /** The console's token verifier, built the first time a console presents a token. */
 let verifier: Platform["verifyOperator"] | null = null;
@@ -90,6 +105,7 @@ function awsPlatform(): Platform {
     // Kept in memory once read: safe because a name's value never changes (cachedSecrets).
     secrets: cachedSecrets(awsSecrets(required("SHIPYARD_SSM_PREFIX"))),
     fetch: (input, init) => fetch(input, init),
+    credentials: roleCredentials,
     now: () => Date.now(),
     random: randomHex,
     settings: {

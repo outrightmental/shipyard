@@ -17,7 +17,7 @@ import {
 } from "../src/dashboard/shared/inbox.js";
 import { lampReserve, RAIL_OVERLAY_BELOW, RAIL_STRIP, railLayout } from "../src/dashboard/shared/rail.js";
 import { workViews } from "../src/dashboard/shared/work-view.js";
-import { dashboardReducer, failureKey, FAILURE_SHOW_MS, initialState } from "../src/dashboard/store/dashboard-store.js";
+import { dashboardReducer, failureKey, FAILURE_SHOW_MS, initialState, replayState } from "../src/dashboard/store/dashboard-store.js";
 import type { DashboardState, LifecyclePair } from "../src/dashboard/store/types.js";
 import { click, findTemplate, flatten, makeEvent, renderInbox, stateWith, withPairs } from "./dashboard-helpers.js";
 
@@ -257,6 +257,63 @@ test("failure: an action on other work, or in another project, leaves it listed"
     actionIndex: 2, totalActions: 3, repo: "o/b", type: "self-review", pullRequestNumber: 10, description: "d",
   }));
   assert.deepEqual([...state.failures.keys()], ["o/a#pr-10"]);
+});
+
+test("failure: it leaves the inbox, and the field, once the same work succeeds (#57)", () => {
+  // Engine 2 is already on PR 10 when engine 1 fails on it: nothing starts on
+  // the work after the failure, so only the success can answer it.
+  let state = dashboardReducer(stateWith([ready(1, 10)]), event("action-start", {
+    actionIndex: 2, totalActions: 3, repo: "o/a", type: "address-failing-checks", issueNumber: 1, pullRequestNumber: 10, description: "d",
+  }, NOW - 2 * MINUTE));
+  state = withFailure(state, { type: "self-review", pullRequestNumber: 10 }, MINUTE);
+  assert.deepEqual(buildInbox(inputFor(state)).map((card) => card.source), ["failure"]);
+
+  // Had engine 2 gone idle without succeeding, the field would draw the work as an error.
+  const idle = (s: DashboardState) => dashboardReducer(s, event("engine-idle", { engineIndex: 1, nextCycleAtMs: NOW + MINUTE }));
+  assert.equal(workViews(idle(state), NOW)[0]?.failure?.key, "o/a#pr-10");
+
+  // An action-complete from a Shipyard that does not name its work is known by
+  // the engine's: engine 2 was on PR 10.
+  state = dashboardReducer(state, event("action-complete", { actionIndex: 2, totalActions: 3, repo: "o/a" }));
+  state = idle(state);
+  assert.equal(state.failures.size, 0);
+  assert.deepEqual(buildInbox(inputFor(state)).filter((c) => c.source === "failure"), []);
+  assert.equal(workViews(state, NOW)[0]?.failure, null, "the field and the inbox agree");
+});
+
+test("failure: a success the reconnect's replay still holds clears it, though the start is lost (#57)", () => {
+  // The socket dropped while the failed work was retried and went through: the
+  // replay holds only the engine's latest event, its action-complete.
+  const failed = withFailure(stateWith([ready(1, 10)]), { type: "self-review", pullRequestNumber: 10 }, 10 * MINUTE);
+  const completed = event("action-complete", {
+    actionIndex: 1, totalActions: 3, repo: "o/a", issueNumber: 1, pullRequestNumber: 10,
+  }, NOW - MINUTE);
+  const rebuilt = replayState(failed, [completed], (fresh) => { fresh.cylinders = failed.cylinders.map((c) => ({ ...c, repo: null, issueNumber: null, prNumber: null })); });
+  assert.equal(rebuilt.failures.size, 0);
+  assert.deepEqual(buildInbox(inputFor(rebuilt)).filter((c) => c.source === "failure"), []);
+
+  // A failed implementation is answered by the PR that came of it, too.
+  const pair: LifecyclePair = { issue: { number: 7, title: "Issue 7", state: "open" }, pr: null, prPhase: "planning" };
+  const implementation = withFailure(stateWith([pair]), { type: "start-implementation", issueNumber: 7 }, 10 * MINUTE);
+  const done = dashboardReducer(implementation, event("action-complete", {
+    actionIndex: 2, totalActions: 3, repo: "o/a", issueNumber: 7, pullRequestNumber: 12,
+  }));
+  assert.equal(done.failures.size, 0);
+});
+
+test("failure: a success on other work, in another project, or from before it leaves it listed (#57)", () => {
+  const state = withFailure(stateWith([ready(1, 10), ready(2, 20)]), { type: "self-review", pullRequestNumber: 10 }, 5 * MINUTE);
+  const complete = (data: Record<string, unknown>, atMs = NOW) =>
+    dashboardReducer(state, event("action-complete", { actionIndex: 2, totalActions: 3, ...data }, atMs));
+
+  assert.deepEqual([...complete({ repo: "o/a", issueNumber: 2, pullRequestNumber: 20 }).failures.keys()], ["o/a#pr-10"]);
+  assert.deepEqual([...complete({ repo: "o/b", issueNumber: 1, pullRequestNumber: 10 }).failures.keys()], ["o/a#pr-10"]);
+  // A replay can hold an engine's success from before another engine failed.
+  assert.deepEqual(
+    [...complete({ repo: "o/a", issueNumber: 1, pullRequestNumber: 10 }, NOW - 6 * MINUTE).failures.keys()],
+    ["o/a#pr-10"],
+    "an earlier success does not answer a later failure",
+  );
 });
 
 test("failure: a failed implementation is known by its issue, which is all it has", () => {

@@ -21,8 +21,8 @@ export function failureIsOn(
 
 /**
  * The latest failure on `pair` still shown at `nowMs`, or null. The store
- * drops a failure once an engine takes its work up again, so one that is here
- * is an error nothing has answered yet.
+ * drops a failure once an engine takes its work up again or an action on it
+ * succeeds (#57), so one that is here is an error nothing has answered yet.
  */
 export function failureOn(
   pair: Pick<LifecyclePair, 'repo' | 'issue' | 'pr'>,

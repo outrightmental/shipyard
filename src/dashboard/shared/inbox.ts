@@ -25,7 +25,7 @@ import { actionVerb, STAGES, type StatusTone, type WorkView } from './work-view.
  *   (#274), and every approval under way until its PR has merged (#276, #278).
  * - `review`: a PR Shipyard has asked a person to review on GitHub (Project SDLC).
  * - `failure`: an action an engine ran that failed, until an engine takes the
- *   work up again or the card is dismissed.
+ *   work up again, an action on it succeeds (#57), or the card is dismissed.
  *
  * A new source is one more function from the dashboard's state to cards, added
  * to `buildInbox`; nothing that draws the inbox has to know of it.
@@ -202,9 +202,9 @@ function failedWork(failure: ActionFailure, works: readonly WorkView[]): WorkVie
 }
 
 /**
- * A card for every action that failed and has not been taken up again. Shipyard
- * retries a failed action by itself, so there is nothing a person must do —
- * but a failure used to be one red line scrolling out of a four-line log, and
+ * A card for every action that failed and has not been taken up again or since
+ * succeeded. Shipyard retries a failed action by itself, so there is nothing a
+ * person must do — but a failure used to be one red line scrolling out of a four-line log, and
  * a person who wants to look should not have to catch it going by.
  */
 function failureCards(

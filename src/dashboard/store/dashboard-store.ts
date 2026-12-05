@@ -305,12 +305,7 @@ function applyActionStart(state: DashboardState, data: Record<string, unknown>, 
   const actionDesc = (data['description'] as string) || (data['type'] as string) || 'action';
   // An engine is on this work again, so whatever failed on it last is history
   // — whether it failed on this PR, or on the issue before it had one.
-  const startedRepo = (data['repo'] as string) || '';
-  const failures = withoutFailures(state.failures, atMs, (failure) =>
-    failure.repo === startedRepo && (
-      (prNumber !== null && failure.prNumber === prNumber) ||
-      (issueNumber !== null && failure.issueNumber === issueNumber)
-    ));
+  const failures = withoutFailuresOnWork(state.failures, atMs, (data['repo'] as string) || '', issueNumber, prNumber);
   return addToStream(
     { ...state, cylinders, cylinderByIssue, cylinderByPR, failures },
     atMs,
@@ -331,10 +326,24 @@ function applyActionComplete(state: DashboardState, data: Record<string, unknown
   // completes without merging anything: the PR is rebased next, not merged.
   const deferred = data['mergeDeferred'] === true;
   const merged = deferred ? state : withMergedPresses(state, cyl);
+  // The work went through this time, so whatever failed on it before is
+  // answered (#57): its card leaves the inbox and its line on the field stops
+  // reading as an error. The event names its work; one from a Shipyard that
+  // did not say is known by the engine's, as its start left it. A replay holds
+  // only an engine's latest event, so after a reconnect the complete may be all
+  // there is to go on.
+  const named = 'issueNumber' in data || 'pullRequestNumber' in data;
+  const failures = withoutFailuresOnWork(
+    merged.failures,
+    atMs,
+    (data['repo'] as string) || cyl?.repo || '',
+    named ? (data['issueNumber'] as number | null | undefined) ?? null : cyl?.issueNumber ?? null,
+    named ? (data['pullRequestNumber'] as number | null | undefined) ?? null : cyl?.prNumber ?? null,
+  );
   const line = deferred
     ? `↻ action [${data['actionIndex']}/${data['totalActions']}] complete — base branch moved on, rebasing before merge`
     : `✓ action [${data['actionIndex']}/${data['totalActions']}] complete`;
-  return addToStream({ ...merged, cylinders }, atMs, line, idx, deferred ? 'info' : 'success', (data['repo'] as string) || '');
+  return addToStream({ ...merged, cylinders, failures }, atMs, line, idx, deferred ? 'info' : 'success', (data['repo'] as string) || '');
 }
 
 // How long a failed action is kept (`FAILURE_SHOW_MS`) is shared with the
@@ -367,6 +376,28 @@ function withoutFailures(
     kept.delete(key);
   }
   return kept ?? failures;
+}
+
+/**
+ * `failures` without any on the work an engine has started on or finished at
+ * `nowMs`: the same project, and the same PR or issue — so a failed
+ * implementation, known by its issue, is answered by the PR that came of it
+ * too. Only a failure from before then is answered: a reconnect replays each
+ * engine's latest event, which can be older than a failure this dashboard
+ * kept from another engine.
+ */
+function withoutFailuresOnWork(
+  failures: Map<string, ActionFailure>,
+  nowMs: number,
+  repo: string,
+  issueNumber: number | null,
+  prNumber: number | null,
+): Map<string, ActionFailure> {
+  return withoutFailures(failures, nowMs, (failure) =>
+    failure.repo === repo && failure.atMs <= nowMs && (
+      (prNumber !== null && failure.prNumber === prNumber) ||
+      (issueNumber !== null && failure.issueNumber === issueNumber)
+    ));
 }
 
 /** The first line of an action's error. The rest is a stack trace, which the

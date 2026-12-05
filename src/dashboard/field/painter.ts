@@ -632,6 +632,8 @@ export class Painter {
     let used = this._fitter.width(label, HEADER_STYLE) + 8;
     const count = crew.engines > 0 ? `${crew.burning}/${crew.engines}` : null;
     used += count !== null ? this._fitter.width(count, HEADER_COUNT_STYLE) + 14 : 6;
+    // A runner member has no Claude account: there is no usage to gauge.
+    if (crew.runner) return { label, count, usage: null, width: used };
     const reading = `${crew.usage.label} ${crew.usage.percentText}`;
     const resets = crew.usage.resetText === '—' ? '' : `RESETS IN ${crew.usage.resetText.toUpperCase()}`;
     const gaugeW = 18 + this._fitter.width(reading, HEADER_COUNT_STYLE) + (resets ? 10 + this._fitter.width(resets, HEADER_COUNT_STYLE) : 0);
@@ -885,6 +887,13 @@ export class Painter {
       this._text(ctx, line, x + indent, y + type.titleY + i * type.titleLeading, type.title, rgba(p.trimBright, 0.97 * bright));
     });
 
+    // A runner's job has no lifecycle: what it runs on, and that it is GitHub Actions'.
+    if (work.pair.job) {
+      const facts = ['GitHub Actions', work.pair.job.branch ?? ''].filter((fact) => fact !== '').join(' · ');
+      this._text(ctx, this._fitter.fit(facts, FOOT_STYLE, w), x + 1, y + type.footY, FOOT_STYLE, rgba(p.trimDim, 0.86));
+      return;
+    }
+
     // Where it is on the lifecycle, and what its PR and checks are.
     const track = { ...type.track, color, trim: p.trim, alpha: 1 };
     drawTrack(ctx, x + 1, y + type.footY, work.stage, STAGES.length, track);
@@ -932,7 +941,9 @@ export class Painter {
       const labelled = ring.r >= 28;
       this._text(ctx, engine.clock, ring.cx, ring.cy - (labelled ? ring.r * 0.1 : 0), mono(600, size), rgba(p.trimBright, 1), 'center');
       if (labelled) {
-        this._text(ctx, `ENGINE ${engine.label}`, ring.cx, ring.cy + ring.r * 0.34, mono(500, 7.5, 1), rgba(p.trimDim, 0.95), 'center');
+        // A runner member's cylinder is one of GitHub's runners, and says so.
+        const what = node.work?.pair.job ? 'RUNNER' : 'ENGINE';
+        this._text(ctx, `${what} ${engine.label}`, ring.cx, ring.cy + ring.r * 0.34, mono(500, 7.5, 1), rgba(p.trimDim, 0.95), 'center');
       }
       return;
     }

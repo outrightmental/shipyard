@@ -133,6 +133,12 @@ A fleet member is Shipyard's engine pool with its orders coming from the platfor
 
 How many cylinders a member has — how many pieces of work it runs at once — is the member's own number. It is six to begin with and is set on the Fleet page, member by member; the machine does not set it. The member restarts between runs to take a new one.
 
+## A runner member
+
+A fleet member can run the organization's **GitHub Actions jobs** instead of coding agents: a Linux machine enrolled with `npm run enroll -- --code enr_… --runner`. It keeps GitHub's own runner registered to the organization, one per cylinder, each a service of its own; it works no repository and has no Claude account. Every job on its runners is on the dashboard under its heading, a reactor while it runs, and the inbox says when jobs have waited five minutes for one. Workflows ask for it with `runs-on: ${{ vars.UBUNTU_RUNNER || 'om-ubuntu' }}`, and the organization's `UBUNTU_RUNNER` variable sends them back to GitHub's runners in one change.
+
+How to set up the machine, what the GitHub App needs, and how the workflows are moved: [design/RUNNERS.md](design/RUNNERS.md).
+
 ## How it is run
 
 There is no staging. **Every push to `main` deploys**: [`deploy.yml`](.github/workflows/deploy.yml) type-checks, runs the tests, builds the function and the console, applies `infra/`, and then checks that the platform reports the commit it just deployed. Every fleet member then brings itself to that commit.
@@ -205,14 +211,14 @@ Nothing else is applied by hand. The old console's session is removed from a bro
 
 | | |
 | --- | --- |
-| `src/platform/` | the function: the fleet, the repositories, the GitHub App, the relay of every member's events |
-| `src/fleet/` | a fleet member: enrolling, the service, the line to Shipyard, keeping itself up to date |
+| `src/platform/` | the function: the fleet, the repositories, the GitHub App, the relay of every member's events, and the GitHub Actions jobs runner members run |
+| `src/fleet/` | a fleet member: enrolling, the service, the line to Shipyard, keeping itself up to date; in `runner/`, a runner member keeping its GitHub Actions runners |
 | `src/dashboard/` | the dashboard (the engine's field and inbox) and, in `console/`, the console around it |
 | `src/shared/` | what the platform, the fleet and the console all read: the protocol between them |
 | `src/*.ts` | Shipyard's engine |
 | `console/` | the console's entry page |
 | `infra/` | the three Terraform roots |
-| `design/` | how the engine works, and how its dashboard is built |
+| `design/` | how the engine works, how its dashboard is built, and runner members (`RUNNERS.md`) |
 
 ## Working on it
 

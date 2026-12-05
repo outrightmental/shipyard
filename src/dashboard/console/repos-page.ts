@@ -236,7 +236,8 @@ export class ShipyardRepos extends LitElement {
 
   private _drawn(): Drawn | null {
     const view = this._view;
-    if (view?.loaded) return { github: view.github, repos: view.repos, members: view.members, settled: true };
+    // A runner member works no repository: it is no one to assign one to.
+    if (view?.loaded) return { github: view.github, repos: view.repos, members: view.members.filter((member) => member.kind !== 'runner'), settled: true };
     const kept = this._kept;
     return kept ? { github: kept.github, repos: kept.repos, members: kept.members, settled: false } : null;
   }
@@ -263,7 +264,7 @@ export class ShipyardRepos extends LitElement {
     keepRepositories(browserStorage(), {
       github: view.github,
       repos: view.repos,
-      members: view.members.map(({ id, name }) => ({ id, name })),
+      members: view.members.filter((member) => member.kind !== 'runner').map(({ id, name }) => ({ id, name })),
       available: list?.available ?? null,
       readAt: list?.readAt ?? null,
     });

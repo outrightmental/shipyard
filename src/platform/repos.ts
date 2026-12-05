@@ -70,6 +70,9 @@ export async function putRepo(p: Platform, repoName: string, change: RepoChange,
     } else {
       const member = typeof change.memberId === "string" ? await getMember(p, change.memberId) : null;
       if (!member || member.status !== "active") return refuse(404, "MEMBER_UNKNOWN", "there is no such fleet member to assign it to");
+      if (member.kind === "runner") {
+        return refuse(409, "MEMBER_IS_RUNNER", `${member.name} runs GitHub Actions jobs, and works no repository`, "assign it to a fleet member that codes");
+      }
       memberId = member.id;
     }
   }

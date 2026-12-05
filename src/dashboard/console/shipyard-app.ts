@@ -38,6 +38,7 @@ export function noticeCounts(notices: readonly FleetNotice[]): Record<Page, numb
       case 'no-fleet':
       case 'member-offline':
       case 'member-note':
+      case 'runner-queue':
         counts.fleet += 1;
         break;
       default:

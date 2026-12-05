@@ -16,6 +16,11 @@ export function workingCylinder(
   pair: LifecyclePair,
   cylinders: readonly CylinderState[],
 ): CylinderState | null {
+  if (pair.job) {
+    // A runner's job is its own work, and is known by its job alone.
+    const id = pair.job.id;
+    return cylinders.find((cyl) => cyl.status === 'active' && cyl.job?.id === id) ?? null;
+  }
   const issueNumber = pair.issue?.number ?? null;
   const prNumber = pair.pr?.number ?? null;
   for (const cyl of cylinders) {

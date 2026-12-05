@@ -782,7 +782,9 @@ test("the installation is found once the operator has installed the app, and its
   await connectGithub(t);
   const refreshed = await call(t, "POST", "/api/github/refresh");
   const github = refreshed.body["github"] as GitHubStatus;
-  assert.deepEqual(github.installation, { id: 99, account: "acme", repositorySelection: "selected", htmlUrl: "https://github.com/organizations/acme/settings/installations/99" });
+  assert.deepEqual(github.installation, { id: 99, account: "acme", repositorySelection: "selected", htmlUrl: "https://github.com/organizations/acme/settings/installations/99",
+    // Installed before it was given what runner members need: it has neither.
+    runners: { permission: false, jobEvents: false } });
 
   const listed = await call(t, "GET", "/api/github/repositories");
   assert.deepEqual((listed.body["available"] as Array<{ repo: string }>).map((repo) => repo.repo), ["acme/Gadgets", "acme/widgets"]);

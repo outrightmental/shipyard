@@ -127,7 +127,9 @@ resource "aws_lambda_function" "platform" {
       # the route's address at Signal's API, signed for as the function's role.
       # Empty when the telling is switched off, and then the function sends nothing.
       SIGNAL_TELL_URL = var.tell_signal ? "${nonsensitive(data.aws_ssm_parameter.signal_tell_url[0].value)}shipyard" : ""
-      NODE_OPTIONS    = "--enable-source-maps"
+      # What a runner member's runners are labelled, and which GitHub Actions jobs are Shipyard's to draw (src/platform/runners.ts).
+      SHIPYARD_RUNNER_LABEL = var.runner_label
+      NODE_OPTIONS          = "--enable-source-maps"
     }
   }
 

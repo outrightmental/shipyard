@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HostInfo } from "../shared/protocol.js";
+import { memberKindOf, type HostInfo, type MemberKind } from "../shared/protocol.js";
 import { commitOf } from "../shared/release.js";
 
 /**
@@ -35,6 +35,8 @@ export interface Enrollment {
   /** wss://ws.shipyard.outright.io */
   wsUrl: string;
   enrolledAt: string;
+  /** What it was enrolled as. An enrollment from before runner members does not say: a coder. */
+  kind?: MemberKind;
 }
 
 /** The enrollment in `home`, or null before the machine has been enrolled. */
@@ -50,6 +52,7 @@ export function readEnrollment(home: string): Enrollment | null {
       platformUrl: parsed.platformUrl.replace(/\/+$/, ""),
       wsUrl: typeof parsed.wsUrl === "string" ? parsed.wsUrl : "",
       enrolledAt: typeof parsed.enrolledAt === "string" ? parsed.enrolledAt : "",
+      kind: memberKindOf(parsed.kind),
     };
   } catch {
     return null;

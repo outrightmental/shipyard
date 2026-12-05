@@ -114,6 +114,7 @@ function awsPlatform(): Platform {
       publicWs: required("SHIPYARD_PUBLIC_WS"),
       // Not required: a function with nowhere to tell Signal tells it nothing.
       signalTellUrl: process.env["SIGNAL_TELL_URL"]?.trim() || null,
+      ...(process.env["SHIPYARD_RUNNER_LABEL"]?.trim() ? { runnerLabel: process.env["SHIPYARD_RUNNER_LABEL"].trim() } : {}),
     },
     // Built when a console first connects, not with the platform: the fleet's calls, GitHub's webhooks and the
     // tick verify no person's token, so none of them depends on the identity variables being set.

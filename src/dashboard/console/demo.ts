@@ -20,8 +20,9 @@ import type { ShipyardApp } from './shipyard-app.js';
  *
  * Nothing here talks to the platform. Three fleet members — one burning, one
  * held by its usage limit, one offline — work four repositories between them,
- * and a fifth repository is subscribed to and assigned to no one, so every
- * heading, every notice and both pages have something to show.
+ * a fifth repository is subscribed to and assigned to no one, and a runner
+ * member runs two GitHub Actions jobs while two more wait, so every heading,
+ * every notice and both pages have something to show.
  */
 
 const now = Date.now();
@@ -32,7 +33,10 @@ const GITHUB: GitHubStatus = {
   connected: true,
   org: 'acme',
   app: { id: 1, slug: 'shipyard-acme', name: 'shipyard-acme', htmlUrl: 'https://github.com/apps/shipyard-acme', installUrl: 'https://github.com/apps/shipyard-acme/installations/new' },
-  installation: { id: 9, account: 'acme', repositorySelection: 'selected', htmlUrl: 'https://github.com/organizations/acme/settings/installations/9' },
+  installation: {
+    id: 9, account: 'acme', repositorySelection: 'selected', htmlUrl: 'https://github.com/organizations/acme/settings/installations/9',
+    runners: { permission: true, jobEvents: true },
+  },
 };
 
 function member(id: string, name: string, repos: string[], overrides: Partial<FleetMember> = {}): FleetMember {
@@ -48,6 +52,10 @@ const MEMBERS: FleetMember[] = [
   member('m_a1', 'atlas', ['acme/atlas-api', 'acme/atlas-web']),
   member('m_b2', 'borealis', ['acme/xj-music'], { maxConcurrency: 3 }),
   member('m_c3', 'cirrus', ['acme/docs'], { lastSeenAt: iso(-42 * 60_000), connected: false, maxConcurrency: 2 }),
+  member('m_d4', 'om-runner', [], {
+    kind: 'runner', maxConcurrency: 4,
+    host: { hostname: 'om-runner', platform: 'linux', arch: 'x64', osRelease: '6.8.0-49-generic', node: '22.14.0', cpus: 16, totalMemoryMb: 32_000 },
+  }),
 ];
 
 const REPOS: SubscribedRepo[] = [
@@ -135,6 +143,22 @@ function cirrus(): DashboardState {
   return state;
 }
 
+/** A runner member, as the platform draws it from GitHub's job events (src/platform/runners.ts). */
+function runner(): DashboardState {
+  let state = pool(4);
+  const job = (index: number, id: number, runId: number, repo: string, workflow: string, name: string, branch: string, startedMinutesAgo: number) =>
+    event('action-start', {
+      actionIndex: index, totalActions: 4, type: 'workflow-job', repo, issueTitle: `${workflow} · ${name}`,
+      description: `${workflow} · ${name} on shipyard-m_d4-${index}`,
+      startedAt: now - startedMinutesAgo * 60_000,
+      job: { id, runId, title: `${workflow} · ${name}`, workflow, name, branch, url: `https://github.com/${repo}/actions/runs/${runId}/job/${id}` },
+    });
+  state = dashboardReducer(state, job(1, 9101, 7731, 'acme/xj-music', 'CI', 'test', 'main', 6));
+  state = dashboardReducer(state, job(3, 9104, 7735, 'acme/atlas-api', 'Deploy', 'production', 'main', 2));
+  state = dashboardReducer(state, event('system-update', machine({ cpu: 58, busiest: 99, load: [8.1, 6.4, 4.0], memoryUsed: 0.47, diskFree: 0.61, platformMs: 38, lagMs: 2 })));
+  return state;
+}
+
 function central(): DashboardState {
   return dashboardReducer(initialState(), event('lifecycle-update', { repo: 'acme/orphan', unassigned: true, pairs: [
     pair(5, 'Pick a license', null),
@@ -143,12 +167,13 @@ function central(): DashboardState {
 }
 
 const states = new Map<string, DashboardState>([
-  ['m_a1', atlas()], ['m_b2', borealis()], ['m_c3', cirrus()], [CENTRAL_MEMBER_ID, central()],
+  ['m_a1', atlas()], ['m_b2', borealis()], ['m_c3', cirrus()], ['m_d4', runner()], [CENTRAL_MEMBER_ID, central()],
 ]);
 
 const view: ConsoleView = {
   loaded: true, error: null, connection: 'connected', release: '4e270b0aa1b2c3d4e5f60718293a4b5c6d7e8f90',
   operatorEmail: 'operator@example.com', operatorCallSign: 'Roger', members: MEMBERS, repos: REPOS, github: GITHUB, engineDefaults: {}, clockSkewMs: 0,
+  runnerQueue: { label: 'om-ubuntu', waiting: 2, oldestQueuedAt: iso(-7 * 60_000) },
 };
 
 const sum = (): DashboardState => sumFleet({ fleet: view, states, connection: 'connected', nowMs: Date.now() });

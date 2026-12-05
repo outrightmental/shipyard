@@ -1,6 +1,25 @@
 import type { SystemReading } from '../../shared/system.js';
 import type { PillActivity } from '../shared/pill-activity.js';
 
+/**
+ * A GitHub Actions job a runner member's runner is running: the work its
+ * cylinder holds, as the platform says it (src/platform/runners.ts). A job is
+ * no issue and no PR, so it is drawn by this rather than by a number.
+ */
+export interface JobRef {
+  /** GitHub's id for the job. */
+  id: number;
+  /** Its workflow run's id: what its hue is taken from, so the jobs of one run share one. */
+  runId: number;
+  /** "CI · test": its workflow, and its own name. */
+  title: string;
+  workflow: string;
+  name: string;
+  /** The job on GitHub. */
+  url: string;
+  branch: string | null;
+}
+
 export interface CylinderState {
   index: number;
   /** Stable color of the issue this cylinder is working, or null when it has
@@ -21,6 +40,8 @@ export interface CylinderState {
    *  closed mid-flight). Null when unknown or idle. */
   issueTitle: string | null;
   prTitle: string | null;
+  /** The GitHub Actions job a runner member's runner is running; absent or null for any other work. */
+  job?: JobRef | null;
   model: string | null;
   iterationNumber: number;
   thinkingLines: string[];
@@ -163,6 +184,9 @@ export interface LifecyclePair {
   /** Set on work in a repository Shipyard is subscribed to and no fleet member
    *  is assigned: it is on the field, and nothing is coming for it until one is. */
   unassigned?: boolean;
+  /** Set when the work is a GitHub Actions job a runner is running, not an
+   *  issue or a PR: it has neither, and is on the field only while it runs. */
+  job?: JobRef;
 }
 
 /**
@@ -175,6 +199,8 @@ export interface LifecyclePair {
 export interface FleetCrew {
   id: string;
   name: string;
+  /** A runner member runs GitHub Actions jobs, with no Claude account: absent for a coder. */
+  kind?: 'coder' | 'runner';
   /** Heard from lately (src/shared/protocol.ts `memberOnline`). */
   online: boolean;
   /** Epoch millis it was last heard from; null if it never has been. */

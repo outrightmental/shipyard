@@ -174,7 +174,7 @@ test("enrolling redeems the code for a token only this machine's user can read, 
 
   assert.match(readToken(h.home, {})!, /^shp_m_[0-9a-f]+_[0-9a-f]{64}$/);
   assert.deepEqual(readEnrollment(h.home), {
-    memberId: enrolled.memberId, name: "atlas", platformUrl: h.platform.url, wsUrl: h.platform.wsUrl, enrolledAt: enrolled.enrolledAt,
+    memberId: enrolled.memberId, name: "atlas", platformUrl: h.platform.url, wsUrl: h.platform.wsUrl, enrolledAt: enrolled.enrolledAt, kind: "coder",
   });
   assert.ok(!readFileSync(enrolled.files.enrollment, "utf8").includes("shp_"), "the enrollment file does not hold the token");
   if (process.platform !== "win32") {

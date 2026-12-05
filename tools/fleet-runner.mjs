@@ -7,6 +7,10 @@
  *   2. build the dashboard the member shows on its own screen;
  *   3. run the member, and exit with whatever it exits with.
  *
+ * A machine enrolled with --runner (its fleet.json says "kind": "runner") is
+ * a runner member: it has no engines and no dashboard of its own, and runs
+ * src/fleet/runner/main.ts instead (design/RUNNERS.md).
+ *
  * The member's service (src/fleet/service.ts) starts this again when it
  * exits: at once after 75 (the member updated its checkout, or must take a
  * new configuration), after a pause after a failure, and not at all after 0
@@ -23,6 +27,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -60,13 +65,28 @@ if (installedHash !== lockHash) {
   writeFileSync(installedFrom, `${lockHash}\n`);
 }
 
-// 2. The dashboard the member shows on its own screen.
-const build = npm(['run', '--silent', 'build:dashboard']);
-if (build.status !== 0) failed('building the dashboard', build);
+// What this machine was enrolled as: a runner member runs GitHub Actions jobs, not engines.
+const home = process.env.SHIPYARD_HOME || join(os.homedir(), '.shipyard');
+let kind = 'coder';
+try {
+  kind = JSON.parse(readFileSync(join(home, 'fleet.json'), 'utf8')).kind === 'runner' ? 'runner' : 'coder';
+} catch {
+  // Not enrolled yet: the member says so itself.
+}
+
+// 2. The dashboard the member shows on its own screen. A runner member has none.
+if (kind !== 'runner') {
+  const build = npm(['run', '--silent', 'build:dashboard']);
+  if (build.status !== 0) failed('building the dashboard', build);
+}
 
 // 3. The member.
 const tsx = join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-const member = spawnSync(process.execPath, [tsx, join(root, 'src', 'index.ts'), '--fleet', ...process.argv.slice(2)], {
+const entry = kind === 'runner'
+  ? [join(root, 'src', 'fleet', 'runner', 'main.ts')]
+  : [join(root, 'src', 'index.ts'), '--fleet'];
+say(`starting the ${kind === 'runner' ? 'runner member' : 'member'}`);
+const member = spawnSync(process.execPath, [tsx, ...entry, ...process.argv.slice(2)], {
   cwd: root,
   stdio: 'inherit',
   env: process.env,

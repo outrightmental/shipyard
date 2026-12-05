@@ -29,6 +29,42 @@ export const OFFLINE_AFTER_MS = 75_000;
 /** How long an enrollment code lasts. */
 export const ENROLL_CODE_MS = 15 * 60_000;
 
+/**
+ * What a fleet member is for. A `coder` is one machine and one Claude account,
+ * its engines working the repositories assigned to it. A `runner` is a Linux
+ * machine that runs the organization's GitHub Actions jobs instead: it keeps
+ * copies of GitHub's own runner registered to the organization, is assigned no
+ * repositories, and has a cylinder for each runner (design/RUNNERS.md).
+ */
+export type MemberKind = "coder" | "runner";
+
+/** A member's kind as it was given, `coder` for anything else: every member enrolled before runners was one. */
+export function memberKindOf(value: unknown): MemberKind {
+  return value === "runner" ? "runner" : "coder";
+}
+
+/** The label a runner member's runners carry, and that a job asks for to run on one, unless the platform is told another. */
+export const DEFAULT_RUNNER_LABEL = "om-ubuntu";
+
+/** A job asking for a runner member's label that has waited this long for one is an inbox card: usually, the machine is down. */
+export const RUNNER_QUEUE_NOTICE_MS = 5 * 60_000;
+
+/**
+ * The name GitHub knows a runner member's `index`th runner by (from 1). The
+ * member's id, not its name, so a renamed member's runners are still its own;
+ * and the platform reads it back off every job GitHub says ran on it.
+ */
+export function runnerName(memberId: string, index: number): string {
+  return `shipyard-${memberId}-${index}`;
+}
+
+/** Which member's runner a runner name is, and which of its runners; null for any other runner. */
+export function parseRunnerName(name: unknown): { memberId: string; index: number } | null {
+  if (typeof name !== "string") return null;
+  const match = /^shipyard-(m_[0-9a-f]+)-([1-9][0-9]?)$/.exec(name);
+  return match ? { memberId: match[1]!, index: Number(match[2]) } : null;
+}
+
 export interface HostInfo {
   hostname: string;
   platform: string;
@@ -52,6 +88,8 @@ export interface MemberNote {
 export interface FleetMember {
   id: string;
   name: string;
+  /** What it is for: coding agents, or GitHub Actions jobs. A platform from before runner members does not say: a coder. */
+  kind?: MemberKind;
   /** "active" until an operator retires it. */
   status: "active" | "retired";
   enrolledAt: string;
@@ -61,9 +99,9 @@ export interface FleetMember {
   /** The commit its checkout is on. */
   commit: string | null;
   host: HostInfo | null;
-  /** The size of its engine pool. */
+  /** The size of its engine pool; for a runner member, how many runners it keeps. */
   maxConcurrency: number;
-  /** The repositories assigned to it, "owner/repo". */
+  /** The repositories assigned to it, "owner/repo". Always empty for a runner member. */
   repos: string[];
   notes: MemberNote[];
   /** Whether it holds a socket open right now. */
@@ -127,7 +165,47 @@ export interface GitHubStatus {
   org: string | null;
   app: { id: number; slug: string; name: string; htmlUrl: string; installUrl: string } | null;
   /** Where it is installed; null until the operator installs it on the organization. */
-  installation: { id: number; account: string; repositorySelection: string; htmlUrl: string } | null;
+  installation: {
+    id: number;
+    account: string;
+    repositorySelection: string;
+    htmlUrl: string;
+    /**
+     * Whether the installation has what runner members need: the
+     * organization's self-hosted runners to write (to register them), and
+     * `workflow_job` events (to see what they run). Absent when it was last
+     * read before Shipyard asked about either.
+     */
+    runners?: RunnerAccess;
+  } | null;
+}
+
+/** What the GitHub App's installation allows of what runner members need. */
+export interface RunnerAccess {
+  /** Organization permission "Self-hosted runners": read and write. */
+  permission: boolean;
+  /** Subscribed to the Workflow job event. */
+  jobEvents: boolean;
+}
+
+/** The jobs asking for a runner member's label that no runner has taken yet. */
+export interface RunnerQueue {
+  /** The label the jobs asked for. */
+  label: string;
+  /** How many are waiting. */
+  waiting: number;
+  /** When the one that has waited longest was queued; null when none is. */
+  oldestQueuedAt: string | null;
+}
+
+/** What a runner member keeps its runners as: the answer's `runner`, for a runner member. */
+export interface RunnerConfig {
+  /** The organization its runners are registered to: the GitHub App's. */
+  org: string;
+  /** The labels each runner carries besides GitHub's own (self-hosted, Linux, X64). */
+  labels: string[];
+  /** The organization's runner group they join. */
+  group: string;
 }
 
 /** A repository the app's installation can see. */
@@ -143,6 +221,10 @@ export interface AvailableRepo {
 /** What a member is told to be: the answer to hello, and to GET /fleet/config. */
 export interface MemberConfig {
   member: { id: string; name: string };
+  /** What it is for. A member that does not say is a coder. */
+  kind?: MemberKind;
+  /** How a runner member keeps its runners; null for a coder, and while the GitHub App is not connected. */
+  runner?: RunnerConfig | null;
   /** The commit the platform runs; null when it was applied by hand and announces none. */
   release: string | null;
   /** Changes whenever anything below does, so a member knows to ask again. */
@@ -180,6 +262,8 @@ export interface ConsoleState {
   github: GitHubStatus;
   /** Platform-wide engine defaults, editable from the console. */
   engineDefaults: EngineDefaults;
+  /** The jobs waiting for a runner member's runner. */
+  runnerQueue?: RunnerQueue;
   /** Each member's replayable events, by member id. */
   cached: Record<string, WireEvent[]>;
 }

@@ -90,6 +90,17 @@ variable "tell_signal" {
   default     = true
 }
 
+variable "runner_label" {
+  description = "The label a runner member's runners carry, and that a workflow's runs-on names to run on one (design/RUNNERS.md). Jobs that ask for it are the ones Shipyard draws on the dashboard and counts as waiting. Keep it the same as infra/github's UBUNTU_RUNNER variable."
+  type        = string
+  default     = "om-ubuntu"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]{1,64}$", var.runner_label))
+    error_message = "A runner label is letters, digits, dots, dashes and underscores, at most 64 of them."
+  }
+}
+
 variable "release_sha" {
   description = "The commit this deploy carries, stamped into the function's environment (the deploy workflow sets it). Fleet members bring themselves to it."
   type        = string

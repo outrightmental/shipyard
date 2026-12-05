@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import type { HostInfo } from "../shared/protocol.js";
+import { memberKindOf, type HostInfo, type MemberKind } from "../shared/protocol.js";
 import { readEnrollment, readToken, writeEnrollment, writeToken, type Enrollment } from "./machine.js";
 
 /**
@@ -20,6 +20,8 @@ export interface EnrollOptions {
   home: string;
   host: HostInfo;
   commit: string | null;
+  /** "runner" to enroll a machine that runs GitHub Actions jobs; a coder otherwise. */
+  kind?: MemberKind;
   fetchImpl?: typeof fetch;
   now?: () => number;
 }
@@ -27,6 +29,8 @@ export interface EnrollOptions {
 export interface EnrollOutcome extends Enrollment {
   /** True when the machine was already a member and stays that one: its name and repositories kept, its old token dead. */
   reenrolled: boolean;
+  /** How many cylinders Shipyard gave it: for a runner member, how many runners it keeps. Null from a platform that does not say. */
+  maxConcurrency: number | null;
   files: { enrollment: string; token: string };
 }
 
@@ -55,7 +59,10 @@ export async function enrollMachine(options: EnrollOptions): Promise<EnrollOutco
     res = await fetchImpl(`${base}/enroll`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", "user-agent": "shipyard-fleet" },
-      body: JSON.stringify({ code: options.code, name: options.name ?? undefined, host: options.host, commit: options.commit, previous }),
+      body: JSON.stringify({
+        code: options.code, name: options.name ?? undefined, host: options.host, commit: options.commit, previous,
+        kind: options.kind ?? "coder",
+      }),
       signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
@@ -77,11 +84,18 @@ export async function enrollMachine(options: EnrollOptions): Promise<EnrollOutco
     platformUrl: typeof body["platformUrl"] === "string" ? body["platformUrl"].replace(/\/+$/, "") : base,
     wsUrl: typeof body["wsUrl"] === "string" ? body["wsUrl"] : "",
     enrolledAt: new Date((options.now ?? Date.now)()).toISOString(),
+    // What the platform says it is: one from before runner members says nothing, and enrolled a coder.
+    kind: memberKindOf(body["kind"] ?? "coder"),
   };
   // The token before the enrollment: an enrollment with no token beside it would be a member that cannot speak.
   const token = writeToken(options.home, body["token"]);
   const file = writeEnrollment(options.home, enrollment);
-  return { ...enrollment, reenrolled: body["reenrolled"] === true, files: { enrollment: file, token } };
+  return {
+    ...enrollment,
+    reenrolled: body["reenrolled"] === true,
+    maxConcurrency: typeof body["maxConcurrency"] === "number" ? body["maxConcurrency"] : null,
+    files: { enrollment: file, token },
+  };
 }
 
 /** Ask the platform, as the member, until it says the member is online (or the time is up). */

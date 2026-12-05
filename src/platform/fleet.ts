@@ -1,10 +1,13 @@
 import {
   CENTRAL_MEMBER_ID,
+  DEFAULT_RUNNER_LABEL,
   ENROLL_CODE_MS,
+  memberKindOf,
   type EngineDefaults,
   type FleetMember,
   type HostInfo,
   type MemberConfig,
+  type MemberKind,
   type MemberNote,
   type RepoSettings,
   type SubscribedRepo,
@@ -16,7 +19,9 @@ import type { Row } from "./store.js";
 /**
  * The fleet: the machines that host coding agents for Shipyard.
  *
- * One fleet member is one machine and one Claude account. It joins with a
+ * One fleet member is one machine and one Claude account — or, for a runner
+ * member, one Linux machine running the organization's GitHub Actions jobs
+ * (runners.ts). Either joins with a
  * one-time code an operator makes in the console, and from then on proves
  * itself with a token only it holds: the platform keeps the token's SHA-256,
  * never the token. A member starts assigned to nothing; what it works on is
@@ -70,6 +75,22 @@ export async function putEngineDefaults(p: Platform, value: EngineDefaults): Pro
 export const DEFAULT_MAX_CONCURRENCY = 6;
 /** Past this a pool is a mistake, not a setting. */
 export const MAX_MAX_CONCURRENCY = 32;
+/** A runner member keeps at most this many runners: past it, `runnerName` would not read back. */
+export const MAX_RUNNERS = 32;
+
+/**
+ * How many runners a machine starts with: one per four threads and per 4 GB
+ * of memory, whichever allows fewer, and at least one. A job on a runner is a
+ * whole build, so it is sized as GitHub sizes its own: four threads, 16 GB
+ * holds four comfortably, and two jobs that each fill a core-hungry compiler
+ * should not starve each other. An operator changes it on the Fleet page.
+ */
+export function defaultRunnerCount(host: Pick<HostInfo, "cpus" | "totalMemoryMb"> | null): number {
+  if (!host || host.cpus <= 0 || host.totalMemoryMb <= 0) return 1;
+  const byCpu = Math.floor(host.cpus / 4);
+  const byMemory = Math.floor(host.totalMemoryMb / 4096);
+  return Math.max(1, Math.min(MAX_RUNNERS, byCpu, byMemory));
+}
 /** A connection row outlives its socket by at most this: API Gateway closes a socket after two hours. */
 const CONNECTION_TTL_MS = 3 * 60 * 60_000;
 /** A heartbeat is written to the table no more often than this: the row is read on every post. */
@@ -78,6 +99,8 @@ const SEEN_WRITE_EVERY_MS = 15_000;
 export interface MemberRow extends Row {
   id: string;
   name: string;
+  /** Absent on a row from before runner members: a coder. */
+  kind?: MemberKind;
   status: "active" | "retired";
   tokenHash?: string;
   enrolledAt: string;
@@ -142,6 +165,7 @@ export function memberView(row: MemberRow, repos: readonly RepoRow[], connection
   return {
     id: row.id,
     name: row.name,
+    kind: memberKindOf(row.kind),
     status: row.status,
     enrolledAt: row.enrolledAt,
     enrolledBy: row.enrolledBy ?? null,
@@ -220,6 +244,8 @@ export interface EnrollRequest {
   name?: unknown;
   host?: unknown;
   commit?: unknown;
+  /** "runner" for a machine that is to run GitHub Actions jobs; anything else is a coder. */
+  kind?: unknown;
   /** The enrollment this machine already has, when it is enrolling again. */
   previous?: { memberId?: unknown; token?: unknown } | null;
 }
@@ -232,6 +258,9 @@ export interface EnrollResult {
   wsUrl: string;
   /** True when the machine was already a member and keeps its name and its repositories. */
   reenrolled: boolean;
+  kind: MemberKind;
+  /** How many cylinders it has: for a runner member, how many runners it keeps. */
+  maxConcurrency: number;
 }
 
 /**
@@ -260,6 +289,7 @@ export async function enroll(p: Platform, request: EnrollRequest): Promise<Enrol
   const at = iso(p.now());
   const host = cleanHost(request.host);
   const commit = commitOf(request.commit);
+  const kind = memberKindOf(request.kind);
   const settings = { platformUrl: p.settings.publicUrl, wsUrl: p.settings.publicWs };
 
   const previousId = typeof request.previous?.memberId === "string" ? request.previous.memberId : "";
@@ -269,9 +299,16 @@ export async function enroll(p: Platform, request: EnrollRequest): Promise<Enrol
     if (existing && existing.id === previousId) {
       const token = newToken(p, existing.id);
       const name = cleanName(request.name, existing.name);
-      await p.table.update(MEMBER, existing.id, { tokenHash: sha256(token), host, commit, name, notes: [] });
+      const was = memberKindOf(existing.kind);
+      const patch: Record<string, unknown> = { tokenHash: sha256(token), host, commit, name, notes: [], kind };
+      // A machine that changes what it is for starts with the pool that suits what it is now.
+      if (was !== kind) patch["maxConcurrency"] = kind === "runner" ? defaultRunnerCount(host) : DEFAULT_MAX_CONCURRENCY;
+      await p.table.update(MEMBER, existing.id, patch);
+      // A runner member works no repository: whatever it worked as a coder is assigned to no one now.
+      if (kind === "runner") await releaseRepos(p, existing.id);
       await refreshConfigVersion(p, existing.id);
-      return { memberId: existing.id, name, token, ...settings, reenrolled: true };
+      const maxConcurrency = typeof patch["maxConcurrency"] === "number" ? patch["maxConcurrency"] : existing.maxConcurrency;
+      return { memberId: existing.id, name, token, ...settings, reenrolled: true, kind, maxConcurrency };
     }
   }
 
@@ -283,6 +320,7 @@ export async function enroll(p: Platform, request: EnrollRequest): Promise<Enrol
     SK: memberId,
     id: memberId,
     name,
+    kind,
     status: "active",
     tokenHash: sha256(token),
     enrolledAt: at,
@@ -290,7 +328,7 @@ export async function enroll(p: Platform, request: EnrollRequest): Promise<Enrol
     lastSeenAt: null,
     commit,
     host,
-    maxConcurrency: DEFAULT_MAX_CONCURRENCY,
+    maxConcurrency: kind === "runner" ? defaultRunnerCount(host) : DEFAULT_MAX_CONCURRENCY,
     configVersion: "",
     notes: [],
     boot: null,
@@ -298,7 +336,7 @@ export async function enroll(p: Platform, request: EnrollRequest): Promise<Enrol
   const engineDefaults = await getEngineDefaults(p);
   member.configVersion = configVersionOf(member, [], engineDefaults);
   await p.table.put(member);
-  return { memberId, name, token, ...settings, reenrolled: false };
+  return { memberId, name, token, ...settings, reenrolled: false, kind, maxConcurrency: member.maxConcurrency };
 }
 
 /**
@@ -321,9 +359,12 @@ export async function authenticateMember(p: Platform, bearer: string | null | un
 
 // ── A member's configuration ─────────────────────────────────────────────────
 
-function configVersionOf(member: Pick<MemberRow, "name" | "maxConcurrency">, repos: readonly RepoRow[], engineDefaults: EngineDefaults): string {
+function configVersionOf(member: Pick<MemberRow, "name" | "maxConcurrency" | "kind">, repos: readonly RepoRow[], engineDefaults: EngineDefaults): string {
   const mine = [...repos].sort((a, b) => (a.repo < b.repo ? -1 : 1)).map((repo) => [repo.repo, repo.settings ?? {}]);
-  return sha256(JSON.stringify([member.name, member.maxConcurrency, mine, engineDefaults])).slice(0, 16);
+  const parts: unknown[] = [member.name, member.maxConcurrency, mine, engineDefaults];
+  // Said only for a runner, so every coder's version is what it was before there were runners.
+  if (memberKindOf(member.kind) === "runner") parts.push("runner");
+  return sha256(JSON.stringify(parts)).slice(0, 16);
 }
 
 /**
@@ -344,18 +385,32 @@ export async function refreshConfigVersion(p: Platform, memberId: string): Promi
   return configVersion;
 }
 
-/** What a member is told to be. `github`: whether Shipyard can mint it a GitHub token, and who its commits are by. */
+/** The label a runner member's runners carry: the platform's setting, else Shipyard's own. */
+export function runnerLabel(p: Platform): string {
+  return p.settings.runnerLabel?.trim() || DEFAULT_RUNNER_LABEL;
+}
+
+/**
+ * What a member is told to be. `github`: whether Shipyard can mint it a GitHub
+ * token, who its commits are by, and the organization the app is the
+ * organization's app for — where a runner member registers its runners.
+ */
 export async function memberConfig(
   p: Platform,
   member: MemberRow,
-  github: { ready: boolean; git: { name: string; email: string } | null },
+  github: { ready: boolean; git: { name: string; email: string } | null; org?: string | null },
 ): Promise<MemberConfig> {
+  const kind = memberKindOf(member.kind);
   const [repos, engineDefaults] = await Promise.all([
     listRepoRows(p).then((rows) => rows.filter((repo) => repo.memberId === member.id)),
     getEngineDefaults(p),
   ]);
   return {
     member: { id: member.id, name: member.name },
+    kind,
+    runner: kind === "runner" && github.org
+      ? { org: github.org, labels: [runnerLabel(p), "shipyard"], group: "Default" }
+      : null,
     release: p.settings.release,
     configVersion: configVersionOf(member, repos, engineDefaults),
     maxConcurrency: member.maxConcurrency,
@@ -464,6 +519,17 @@ export async function updateMember(
   return (await getMember(p, memberId))!;
 }
 
+/** Assign every repository a member works to no one. Returns which they were. */
+async function releaseRepos(p: Platform, memberId: string): Promise<string[]> {
+  const released: string[] = [];
+  for (const repo of await listRepoRows(p)) {
+    if (repo.memberId !== memberId) continue;
+    await p.table.update(REPO, repo.repo, { memberId: null });
+    released.push(repo.repo);
+  }
+  return released;
+}
+
 /**
  * Retire a member: its token stops working at once, and its repositories are
  * assigned to no one (they say so in the console until someone reassigns
@@ -472,12 +538,7 @@ export async function updateMember(
 export async function retireMember(p: Platform, memberId: string, by: string | null): Promise<string[]> {
   const member = await getMember(p, memberId);
   if (!member || member.status !== "active") return refuse(404, "MEMBER_UNKNOWN", `there is no fleet member ${memberId}`);
-  const released: string[] = [];
-  for (const repo of await listRepoRows(p)) {
-    if (repo.memberId !== memberId) continue;
-    await p.table.update(REPO, repo.repo, { memberId: null });
-    released.push(repo.repo);
-  }
+  const released = await releaseRepos(p, memberId);
   await p.table.update(MEMBER, memberId, {
     status: "retired",
     tokenHash: undefined,

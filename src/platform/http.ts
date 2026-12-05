@@ -30,15 +30,17 @@ import {
   installationToken,
   listAvailableRepos,
   refreshInstallation,
+  runnerToken,
   verifyWebhook,
 } from "./github-app.js";
 import { operatorFromClaims } from "./jwt.js";
 import { PlatformError, refuse, type Operator, type Platform } from "./platform.js";
 import { cachedEvents, forgetMember, isWireEvent, MAX_EVENTS_PER_POST, relayEvents, resetMemberProcess } from "./relay.js";
 import { deleteRepo, putRepo } from "./repos.js";
+import { replayRunnerJobs, runnerQueue, takeWorkflowJob } from "./runners.js";
 import { forgetTold, tellSignalQuota } from "./signal.js";
 import { refreshUnassigned } from "./tick.js";
-import { memberOnline } from "../shared/protocol.js";
+import { memberKindOf, memberOnline } from "../shared/protocol.js";
 import type { WireEvent } from "../shared/replay-cache.js";
 
 /**
@@ -118,8 +120,8 @@ async function route(p: Platform, request: HttpRequest): Promise<HttpResponse> {
 // ── The console ──────────────────────────────────────────────────────────────
 
 async function consoleState(p: Platform, operator: Operator): Promise<ConsoleState> {
-  const [memberRows, repoRows, connections, github, engineDefaults] = await Promise.all([
-    listMemberRows(p), listRepoRows(p), listConnections(p), githubStatus(p), getEngineDefaults(p),
+  const [memberRows, repoRows, connections, github, engineDefaults, queue] = await Promise.all([
+    listMemberRows(p), listRepoRows(p), listConnections(p), githubStatus(p), getEngineDefaults(p), runnerQueue(p),
   ]);
   const active = activeMembers(memberRows);
   const ids = [...active.map((member) => member.id), CENTRAL_MEMBER_ID];
@@ -134,6 +136,7 @@ async function consoleState(p: Platform, operator: Operator): Promise<ConsoleSta
     repos: repoRows.map(repoView).sort((a, b) => (a.repo.toLowerCase() < b.repo.toLowerCase() ? -1 : 1)),
     github,
     engineDefaults,
+    runnerQueue: queue,
     cached,
   };
 }
@@ -234,7 +237,11 @@ function ack(p: Platform, member: MemberRow): MemberAck {
 /** A member's post says it is there, and may say more about it: taken in before the post itself is answered. */
 async function heard(p: Platform, member: MemberRow, body: Record<string, unknown>): Promise<MemberRow> {
   const { member: updated, restarted, changed } = await recordMemberReport(p, member, body);
-  if (restarted) await resetMemberProcess(p, member.id);
+  if (restarted) {
+    await resetMemberProcess(p, member.id);
+    // Its runners ran on through the restart: what they run is said again.
+    await replayRunnerJobs(p, updated);
+  }
   if (changed || restarted) {
     await pushToConsoles(p, { t: "changed" });
   } else if (updated.lastSeenAt && updated.lastSeenAt !== member.lastSeenAt) {
@@ -290,6 +297,15 @@ async function fleetRoute(p: Platform, request: HttpRequest, path: string): Prom
     return { status: 200, body: ack(p, member) };
   }
 
+  if (path === "/runner-token" && method === "POST") {
+    if (memberKindOf(authenticated.kind) !== "runner") {
+      return refuse(403, "NOT_A_RUNNER", "only a runner member registers GitHub Actions runners", "enroll the machine with --runner");
+    }
+    const kind = parseBody(request)["kind"] === "remove" ? "remove" : "registration";
+    const token = await runnerToken(p, kind);
+    return ok({ kind, token: token.token, expiresAt: token.expiresAt, org: token.org });
+  }
+
   if (path === "/github-token" && method === "POST") {
     const repos = (await listRepoRows(p)).filter((repo) => repo.memberId === authenticated.id).map((repo) => repo.repo).sort();
     if (repos.length === 0) {
@@ -309,10 +325,17 @@ async function githubHook(p: Platform, request: HttpRequest): Promise<HttpRespon
     return refuse(401, "SIGNATURE", "that webhook is not signed by the GitHub App");
   }
   const event = request.headers["x-github-event"] ?? "";
-  // The app was installed, removed, or given other repositories: find it again.
+  // The app was installed, removed, given other repositories, or its new permissions were accepted: find it again.
   if (event === "installation" || event === "installation_repositories") {
     await refreshInstallation(p).catch((error) => p.log(`webhook ${event}: ${error instanceof Error ? error.message : String(error)}`));
     await pushToConsoles(p, { t: "changed" });
+  }
+  // A job queued, started or finished: what runner members run (runners.ts).
+  if (event === "workflow_job") {
+    let payload: Record<string, unknown> = {};
+    try { payload = JSON.parse(request.body) as Record<string, unknown>; } catch { /* signed, and still not JSON: nothing to take */ }
+    const { queueChanged } = await takeWorkflowJob(p, payload);
+    if (queueChanged) await pushToConsoles(p, { t: "changed" });
   }
   return { status: 202, body: { ok: true, event } };
 }

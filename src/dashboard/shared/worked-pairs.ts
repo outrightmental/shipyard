@@ -28,6 +28,13 @@ export function withWorkedPairs(
   const extra: LifecyclePair[] = [];
   for (const cyl of cylinders) {
     if (cyl.status !== 'active') continue;
+    if (cyl.job) {
+      // A runner's job is in no lifecycle: it is on the field for as long as it runs.
+      const job = cyl.job;
+      if (extra.some((pair) => pair.job?.id === job.id)) continue;
+      extra.push({ job, prPhase: 'active', ...(cyl.repo ? { repo: cyl.repo } : {}) });
+      continue;
+    }
     if (cyl.issueNumber === null && cyl.prNumber === null) continue;
     const covered = (pair: LifecyclePair) => workingCylinder(pair, [cyl]) === cyl;
     if (pairs.some(covered) || extra.some(covered)) continue;

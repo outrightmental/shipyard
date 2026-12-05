@@ -1,7 +1,7 @@
 import type { ActionFailure, CylinderState, DashboardState, LifecyclePair } from '../store/types.js';
 import { burnColor, burnOpacity, pillBurnLevel, type BurnLevel } from './burn-level.js';
 import { failureOn } from './failures.js';
-import { NEUTRAL_COLOR, NEUTRAL_COLOR_RGB, workColor, type IssueColor } from './issue-colors.js';
+import { issueColor, NEUTRAL_COLOR, NEUTRAL_COLOR_RGB, workColor, type IssueColor } from './issue-colors.js';
 import { pillActivity, pillKey, pillsDark, type PillActivity } from './pill-activity.js';
 import { approvalPressFor, approvalStatusFor, approvalView, type ApprovalView } from './pill-approval.js';
 import { withWorkedPairs } from './worked-pairs.js';
@@ -147,6 +147,8 @@ const VERBS: Readonly<Record<string, { doing: string; done: string }>> = {
   'resolve-conflicts': { doing: 'resolving conflicts', done: 'resolved conflicts' },
   'squash-merge': { doing: 'merging', done: 'merged' },
   'request-review': { doing: 'requesting review', done: 'requested review' },
+  // A runner member's runner, on a GitHub Actions job (src/platform/runners.ts).
+  'workflow-job': { doing: 'running', done: 'ran' },
 };
 
 /** "implementing", "fixing checks", … — or the action's own name for one this
@@ -289,8 +291,10 @@ export function workViews(state: DashboardState, nowMs: number): WorkView[] {
       ? state.frozenPillActivity.get(key) ?? null
       : pillActivity(pair, state.cylinders);
     const level = pillBurnLevel(pair, activity, dark);
-    // Work is never gray (#280): an orphan PR takes its own number's color.
-    const hue = workColor(pair.issue?.number, pair.pr?.number) ?? { hex: NEUTRAL_COLOR, rgb: NEUTRAL_COLOR_RGB };
+    // Work is never gray (#280): an orphan PR takes its own number's color, and a runner's job its run's.
+    const hue = workColor(pair.issue?.number, pair.pr?.number)
+      ?? (pair.job ? issueColor(pair.job.runId) : null)
+      ?? { hex: NEUTRAL_COLOR, rgb: NEUTRAL_COLOR_RGB };
     const approval = approvalView({
       pair,
       activity,
@@ -311,7 +315,7 @@ export function workViews(state: DashboardState, nowMs: number): WorkView[] {
       pair,
       repo: pair.repo ?? '',
       number: pair.issue?.number ?? pair.pr?.number ?? null,
-      title: pair.issue?.title || pair.pr?.title || '',
+      title: pair.issue?.title || pair.pr?.title || pair.job?.title || '',
       activity,
       level,
       hue,
@@ -327,7 +331,8 @@ export function workViews(state: DashboardState, nowMs: number): WorkView[] {
       failure,
       approval,
       dark,
-      issueUrl: baseUrl && pair.issue ? `${baseUrl}/issues/${pair.issue.number}` : null,
+      // A job has no issue: its link is the job's, where the field and the inbox look for one.
+      issueUrl: pair.job ? (pair.job.url || null) : baseUrl && pair.issue ? `${baseUrl}/issues/${pair.issue.number}` : null,
       prUrl: baseUrl && pair.pr ? `${baseUrl}/pull/${pair.pr.number}` : null,
     };
   });

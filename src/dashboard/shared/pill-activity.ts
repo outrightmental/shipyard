@@ -72,6 +72,7 @@ export function pillsDark(state: Pick<DashboardState, 'shutdownRequested' | 'app
  * collide on a number.
  */
 export function pillKey(pair: LifecyclePair): string {
+  if (pair.job) return `${pair.repo ?? ''}job-${pair.job.id}`;
   const ident = pair.issue ? `#${pair.issue.number}` : `pr-${pair.pr?.number ?? '?'}`;
   return `${pair.repo ?? ''}${ident}`;
 }

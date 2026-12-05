@@ -47,6 +47,12 @@ export interface PlatformSettings {
    * function is given none, and then nothing is told.
    */
   signalTellUrl: string | null;
+  /**
+   * The label a runner member's runners carry, and that a workflow's
+   * `runs-on` names to run on one (`SHIPYARD_RUNNER_LABEL`). Absent means
+   * `DEFAULT_RUNNER_LABEL`.
+   */
+  runnerLabel?: string;
 }
 
 /** The open sockets, as the platform pushes to them. */

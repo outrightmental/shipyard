@@ -109,6 +109,7 @@ function workLinks(work: WorkView): InboxLink[] {
   const links: InboxLink[] = [];
   if (work.prUrl && work.pair.pr) links.push({ label: `PR #${work.pair.pr.number}`, href: work.prUrl });
   if (work.issueUrl && work.pair.issue) links.push({ label: `Issue #${work.pair.issue.number}`, href: work.issueUrl });
+  if (work.issueUrl && work.pair.job) links.push({ label: 'Job on GitHub', href: work.issueUrl });
   return links;
 }
 

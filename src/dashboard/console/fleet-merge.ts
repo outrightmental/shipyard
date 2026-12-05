@@ -108,6 +108,7 @@ export function sumFleet(input: FleetSum): DashboardState {
     crews.push({
       id: member.id,
       name: member.name,
+      ...(member.kind === 'runner' ? { kind: 'runner' as const } : {}),
       online,
       lastSeenAtMs: lastSeenAtMs !== null && Number.isFinite(lastSeenAtMs) ? lastSeenAtMs : null,
       usage: state?.usage ?? null,
@@ -217,12 +218,14 @@ export function noticeCard(notice: FleetNotice, nowMs: number): FleetNoticeCard 
       };
     case 'member-offline': {
       const seen = notice.lastSeenAt ? Date.parse(notice.lastSeenAt) : NaN;
+      // A runner member has no repositories: what waits for it is the organization's jobs.
+      const waiting = notice.repos.length === 0 ? 'GitHub Actions jobs for its runners wait' : 'its repositories get no work done';
       return {
         id, accent: 'alarm', eyebrow: 'Fleet member offline', title: notice.name, repo: '',
         facts: notice.repos,
         line: Number.isFinite(seen)
-          ? `last heard from ${formatDuration(Math.max(0, nowMs - seen))} ago — its repositories get no work done until it is back`
-          : 'it has not connected since it was enrolled — its repositories get no work done',
+          ? `last heard from ${formatDuration(Math.max(0, nowMs - seen))} ago — ${waiting} until it is back`
+          : `it has not connected since it was enrolled — ${waiting}`,
         action: { label: 'See the fleet', hint: `Go to Fleet to see ${notice.name}`, page: 'fleet' },
       };
     }
@@ -232,5 +235,22 @@ export function noticeCard(notice: FleetNotice, nowMs: number): FleetNoticeCard 
         line: 'said by the fleet member itself — it keeps trying',
         action: { label: 'See the fleet', hint: `Go to Fleet to see ${notice.name}`, page: 'fleet' },
       };
+    case 'runner-queue': {
+      const since = Date.parse(notice.oldestQueuedAt);
+      const jobs = notice.waiting === 1 ? '1 job' : `${notice.waiting} jobs`;
+      return {
+        id, accent: 'alarm', eyebrow: 'GitHub Actions', title: `${jobs} waiting for a runner`, repo: '', facts: [notice.label],
+        line: `the oldest has waited ${formatDuration(Math.max(0, nowMs - since))} — set the organization's UBUNTU_RUNNER variable to ubuntu-latest to send them to GitHub's runners`,
+        action: { label: 'See the fleet', hint: 'Go to Fleet to see the runner members', page: 'fleet' },
+      };
+    }
+    case 'runner-access': {
+      const missing = notice.missing.map((what) => what === 'permission' ? 'Self-hosted runners: read and write' : 'the Workflow job event');
+      return {
+        id, accent: 'warning', eyebrow: 'GitHub', title: 'The app cannot run runner members yet', repo: '', facts: missing,
+        line: 'add these on the GitHub App\'s settings, then accept them on the organization\'s installation',
+        action: { label: 'Open the app\'s settings', hint: 'Change the GitHub App\'s permissions and events, on GitHub', href: notice.settingsUrl },
+      };
+    }
   }
 }

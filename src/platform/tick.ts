@@ -8,6 +8,7 @@ import { listConnections, listMemberRows, listRepoRows, type ConnectionRow } fro
 import { githubReady, installationToken } from "./github-app.js";
 import type { Platform } from "./platform.js";
 import { cachedEvents, relayEvents, removeProject } from "./relay.js";
+import { reconcileRunnerJobs } from "./runners.js";
 
 /**
  * The platform's own reading of the repositories no fleet member is assigned.
@@ -221,13 +222,18 @@ export async function refreshUnassigned(
 }
 
 /**
- * The tick, every two minutes. The unassigned repositories are read again
+ * The tick, every two minutes. A runner member's job GitHub never said had
+ * ended is put right (runners.ts). The unassigned repositories are read again
  * only while a console is open to show them: nobody is looking otherwise, and
  * the next console to open asks for a fresh reading itself.
  */
 export async function tick(p: Platform): Promise<{ consoles: number; read: string[]; failed: string[] }> {
   const connections = await listConnections(p);
   const consoles = connections.filter((connection) => connection.kind === "console").length;
+  // Whoever is looking: a job left drawn as running would be found so by the next console to open.
+  await reconcileRunnerJobs(p, connections).catch((error) => {
+    p.log(`runners: ${error instanceof Error ? error.message : String(error)}`);
+  });
   if (consoles === 0) return { consoles, read: [], failed: [] };
   const { read, failed } = await refreshUnassigned(p, { connections });
   return { consoles, read, failed };

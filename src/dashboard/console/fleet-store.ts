@@ -7,6 +7,7 @@ import {
   type EngineDefaults,
   type FleetMember,
   type GitHubStatus,
+  type RunnerQueue,
   type SubscribedRepo,
 } from '../../shared/protocol.js';
 import type { WireEvent } from '../../shared/replay-cache.js';
@@ -57,6 +58,8 @@ export interface ConsoleView {
   github: GitHubStatus;
   /** Platform-wide engine defaults, editable from the console. */
   engineDefaults: EngineDefaults;
+  /** The GitHub Actions jobs waiting for a runner member's runner; null from a platform that does not say. */
+  runnerQueue?: RunnerQueue | null;
   /** How far this browser's clock is ahead of the platform's, in millis:
    *  "offline" is judged by the platform's clock, whatever this machine's says. */
   clockSkewMs: number;
@@ -303,6 +306,7 @@ export class FleetStore implements DashboardSource {
         repos: state.repos,
         github: state.github,
         engineDefaults: state.engineDefaults ?? {},
+        runnerQueue: state.runnerQueue ?? null,
         clockSkewMs: Date.now() - state.serverTimeMs,
       });
     } catch (error) {
@@ -418,7 +422,7 @@ export class FleetStore implements DashboardSource {
   // ── The sum ────────────────────────────────────────────────────────────────
 
   private _fleet(): FleetView {
-    return { members: this._view.members, repos: this._view.repos, github: this._view.github };
+    return { members: this._view.members, repos: this._view.repos, github: this._view.github, runnerQueue: this._view.runnerQueue ?? null };
   }
 
   private _resum(): void {

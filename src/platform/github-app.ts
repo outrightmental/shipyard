@@ -1,5 +1,5 @@
 import { createHmac, createSign, timingSafeEqual } from "node:crypto";
-import type { AvailableRepo, GitHubStatus } from "../shared/protocol.js";
+import type { AvailableRepo, GitHubStatus, RunnerAccess } from "../shared/protocol.js";
 import { iso, refuse, type Platform } from "./platform.js";
 import type { Row } from "./store.js";
 
@@ -61,7 +61,8 @@ const PENDING_MS = 60 * 60_000;
  * read and write code, issues and pull requests; read checks and statuses;
  * approve and cancel workflow runs, and push a branch that changes a workflow;
  * and, for Project SDLC, move items on the organization's project boards and
- * ask its members for review.
+ * ask its members for review; and, for runner members, register the
+ * organization's self-hosted runners (runners.ts).
  */
 export const APP_PERMISSIONS: Readonly<Record<string, string>> = {
   metadata: "read",
@@ -74,7 +75,15 @@ export const APP_PERMISSIONS: Readonly<Record<string, string>> = {
   workflows: "write",
   organization_projects: "write",
   members: "read",
+  organization_self_hosted_runners: "write",
 };
+
+/**
+ * The events the app is sent besides its installation's own: a job in a
+ * workflow run queued, started, or finished, which is how Shipyard sees what
+ * runner members run. It is the Actions permission above that allows them.
+ */
+export const APP_EVENTS: readonly string[] = ["workflow_job"];
 
 interface AppRow extends Row {
   appId: number;
@@ -87,6 +96,8 @@ interface AppRow extends Row {
   installationAccount: string | null;
   repositorySelection: string | null;
   installationUrl: string | null;
+  /** What the installation allows of what runner members need, as last read; absent before Shipyard asked. */
+  runnerAccess?: RunnerAccess | null;
   connectedAt: string;
   connectedBy: string | null;
   /** The id of the app's bot user, which is not the app's id: what GitHub attributes its commits by. */
@@ -138,6 +149,7 @@ export function statusOf(row: AppRow | null): GitHubStatus {
       account: row.installationAccount ?? row.org,
       repositorySelection: row.repositorySelection ?? "selected",
       htmlUrl: row.installationUrl ?? "",
+      ...(row.runnerAccess ? { runners: row.runnerAccess } : {}),
     },
   };
 }
@@ -158,14 +170,14 @@ export async function githubReady(p: Platform): Promise<boolean> {
  * no-reply address GitHub links to it — which carries the bot's user id when
  * that is known, as GitHub's own does.
  */
-export async function githubForMembers(p: Platform): Promise<{ ready: boolean; git: { name: string; email: string } | null }> {
+export async function githubForMembers(p: Platform): Promise<{ ready: boolean; git: { name: string; email: string } | null; org: string | null }> {
   const row = await appRow(p);
-  if (!row) return { ready: false, git: null };
+  if (!row) return { ready: false, git: null, org: null };
   const name = `${row.slug}[bot]`;
   const email = typeof row.botUserId === "number"
     ? `${row.botUserId}+${name}@users.noreply.github.com`
     : `${name}@users.noreply.github.com`;
-  return { ready: row.installationId !== null && row.installationId !== undefined, git: { name, email } };
+  return { ready: row.installationId !== null && row.installationId !== undefined, git: { name, email }, org: row.installationAccount ?? row.org };
 }
 
 /** The id of the app's bot user, asked of GitHub's public API; null when it cannot be had. */
@@ -213,8 +225,8 @@ export async function beginManifest(p: Platform, input: { org?: unknown }): Prom
     setup_on_update: true,
     public: false,
     default_permissions: APP_PERMISSIONS,
-    // Installation events arrive whatever is listed; nothing else is asked for yet.
-    default_events: [],
+    // Installation events arrive whatever is listed.
+    default_events: [...APP_EVENTS],
   };
   return {
     action: `https://github.com/organizations/${org}/settings/apps/new?state=${state}`,
@@ -326,6 +338,7 @@ export async function refreshInstallation(p: Platform): Promise<GitHubStatus> {
   if (!res.ok) return refuse(502, "GITHUB_REFUSED", `GitHub would not list the app's installations (${res.status})`);
   const installations = await res.json() as Array<{
     id: number; account?: { login?: string } | null; repository_selection?: string; html_url?: string; suspended_at?: string | null;
+    permissions?: Record<string, string>; events?: string[];
   }>;
   const live = installations.filter((installation) => !installation.suspended_at);
   const found = live.find((installation) => installation.account?.login?.toLowerCase() === row.org.toLowerCase()) ?? live[0] ?? null;
@@ -334,9 +347,22 @@ export async function refreshInstallation(p: Platform): Promise<GitHubStatus> {
     installationAccount: found?.account?.login ?? null,
     repositorySelection: found?.repository_selection ?? null,
     installationUrl: found?.html_url ?? null,
+    runnerAccess: found ? runnerAccessOf(found) : null,
   };
   const updated = (await p.table.update(CONFIG, APP, patch)) as AppRow | null;
   return statusOf(updated ?? { ...row, ...patch });
+}
+
+/**
+ * Whether an installation, as GitHub lists it, allows what runner members
+ * need. An app made before Shipyard asked for either has neither until the
+ * operator adds them on the app's settings and accepts them on the installation.
+ */
+export function runnerAccessOf(installation: { permissions?: Record<string, string>; events?: string[] }): RunnerAccess {
+  return {
+    permission: installation.permissions?.["organization_self_hosted_runners"] === "write",
+    jobEvents: (installation.events ?? []).includes("workflow_job"),
+  };
 }
 
 export interface InstallationToken {
@@ -496,6 +522,79 @@ function refusedRemedy(refused: readonly RefusedRepo[]): string {
     remedies.push("add a repository the app cannot see on GitHub, in the app's installation settings, or unsubscribe from it");
   }
   return remedies.join("; ");
+}
+
+// ── The organization's runners ──────────────────────────────────────────────
+
+/** A token for the installation that can do nothing but manage the organization's self-hosted runners. */
+async function runnersToken(p: Platform): Promise<{ token: string; org: string }> {
+  const { row, jwt } = await asApp(p);
+  if (row.installationId === null || row.installationId === undefined) {
+    return refuse(409, "GITHUB_NOT_INSTALLED", "the GitHub App is not installed on the organization yet", "install it from the console: Repositories");
+  }
+  const res = await p.fetch(`${GITHUB_API}/app/installations/${row.installationId}/access_tokens`, {
+    method: "POST",
+    headers: { ...githubHeaders(jwt), "content-type": "application/json" },
+    body: JSON.stringify({ permissions: { organization_self_hosted_runners: "write" } }),
+  });
+  if (!res.ok) {
+    return refuse(
+      502,
+      res.status === 422 ? "GITHUB_RUNNERS_NOT_ALLOWED" : "GITHUB_REFUSED",
+      `GitHub would not mint a token for the organization's runners (${res.status})`,
+      "give the GitHub App the organization permission Self-hosted runners: read and write, on its settings, and accept it on the installation",
+    );
+  }
+  const body = await res.json() as { token: string };
+  return { token: body.token, org: row.installationAccount ?? row.org };
+}
+
+export type RunnerTokenKind = "registration" | "remove";
+
+/**
+ * A token a runner member registers a runner with, or removes one with: an
+ * hour, GitHub's own (it is not the app's token, and reaches nothing else).
+ */
+export async function runnerToken(p: Platform, kind: RunnerTokenKind): Promise<{ token: string; expiresAt: string; org: string }> {
+  const { token, org } = await runnersToken(p);
+  const res = await p.fetch(`${GITHUB_API}/orgs/${encodeURIComponent(org)}/actions/runners/${kind}-token`, {
+    method: "POST",
+    headers: githubHeaders(token),
+  });
+  if (!res.ok) {
+    return refuse(502, "GITHUB_REFUSED", `GitHub would not give a runner ${kind} token (${res.status})`);
+  }
+  const body = await res.json() as { token: string; expires_at: string };
+  return { token: body.token, expiresAt: body.expires_at, org };
+}
+
+/** A runner of the organization's, as GitHub lists it. */
+export interface OrgRunner {
+  id: number;
+  name: string;
+  /** "online" | "offline". */
+  status: string;
+  busy: boolean;
+}
+
+/** As many pages of a hundred as are read of the organization's runners. */
+const RUNNER_PAGES = 5;
+
+/** Every self-hosted runner registered to the organization. */
+export async function listOrgRunners(p: Platform): Promise<OrgRunner[]> {
+  const { token, org } = await runnersToken(p);
+  const runners: OrgRunner[] = [];
+  for (let page = 1; page <= RUNNER_PAGES; page++) {
+    const res = await p.fetch(`${GITHUB_API}/orgs/${encodeURIComponent(org)}/actions/runners?per_page=100&page=${page}`, {
+      headers: githubHeaders(token),
+    });
+    if (!res.ok) return refuse(502, "GITHUB_REFUSED", `GitHub would not list the organization's runners (${res.status})`);
+    const body = await res.json() as { runners?: Array<{ id: number; name: string; status: string; busy: boolean }> };
+    const listed = body.runners ?? [];
+    for (const runner of listed) runners.push({ id: runner.id, name: runner.name, status: runner.status, busy: runner.busy === true });
+    if (listed.length < 100) break;
+  }
+  return runners;
 }
 
 // ── Webhooks ─────────────────────────────────────────────────────────────────

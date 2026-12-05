@@ -69,6 +69,8 @@ export interface Reactor {
 export interface Crew {
   id: string;
   name: string;
+  /** A runner member: its engines are GitHub Actions runners, and it has no Claude account to gauge. */
+  runner: boolean;
   /** Its engines running an action, with the work each is on. */
   reactors: Reactor[];
   /** Its engines that are not. */
@@ -221,6 +223,12 @@ function crewNote(crew: FleetCrew, burning: number, engines: number, nowMs: numb
       tone: 'held',
     };
   }
+  if (crew.kind === 'runner') {
+    // It is assigned nothing by design: it runs whatever the organization's workflows send it.
+    if (engines === 0) return { text: 'starting its runners', tone: 'plain' };
+    if (burning === 0) return { text: 'no runner is running a job', tone: 'plain' };
+    return { text: burning === 1 ? 'a runner is running a job' : 'runners are running jobs', tone: 'plain' };
+  }
   if (crew.repos.length === 0) return { text: 'assigned no repositories', tone: 'held' };
   if (engines === 0) return { text: 'starting its engines', tone: 'plain' };
   if (burning === 0) return { text: 'no engine is running an action', tone: 'plain' };
@@ -278,6 +286,7 @@ export function fieldModel(
     return {
       id: crew.id,
       name: crew.name,
+      runner: crew.kind === 'runner',
       reactors: mine,
       bench: idle,
       engines: count,

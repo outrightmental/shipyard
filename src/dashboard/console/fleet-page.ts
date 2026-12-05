@@ -164,6 +164,10 @@ export class ShipyardFleet extends LitElement {
               The code enrolls one machine, once, and lasts ${formatDuration(expiresMs)} more.
             </p>
             <pre class="console-code">${commands.join('\n')}</pre>
+            <p class="console-note">
+              For a machine that is to run the organization's GitHub Actions jobs instead, a runner member, add
+              <code>--runner</code> to the last command and run it as the runner user (design/RUNNERS.md in Shipyard's repository).
+            </p>
             <div class="console-row">
               <button class="console-button" type="button" @click=${() => this._copy(commands.join('\n'))}>
                 ${icons.copy()}<span>${this._copied ? 'Copied' : 'Copy the commands'}</span>
@@ -199,30 +203,39 @@ export class ShipyardFleet extends LitElement {
         <p class="console-note${standing.tone === 'down' ? ' is-down' : ''}">${standing.detail}</p>
 
         <dl class="console-facts">
+          ${member.kind === 'runner' ? html`
+          <div>
+            <dt>Runs</dt>
+            <dd>the organization's GitHub Actions jobs <span class="console-faint">on its own runners, as GitHub sends them</span></dd>
+          </div>` : html`
           <div>
             <dt>Claude usage</dt>
             <dd title="${gauge.title}">
               <span class="console-meter" aria-hidden="true"><span class="is-${gauge.tone}" style="width:${gauge.fillPercent}%"></span></span>
               ${gauge.label.replace('CLAUDE', '').trim() || 'window'} ${gauge.percentText}${gauge.resetText === '—' ? '' : html` <span class="console-faint">resets in ${gauge.resetText}</span>`}
             </dd>
-          </div>
+          </div>`}
           <div>
-            <dt>Cylinders</dt>
+            <dt>${member.kind === 'runner' ? 'Runners' : 'Cylinders'}</dt>
             <dd>
               <input
                 class="console-input console-number"
                 type="number" min="1" max="32" step="1"
-                aria-label="Cylinders ${member.name} has"
-                title="How many pieces of work ${member.name} runs at once"
+                aria-label="${member.kind === 'runner' ? 'Runners' : 'Cylinders'} ${member.name} has"
+                title="${member.kind === 'runner' ? `How many GitHub Actions jobs ${member.name} runs at once` : `How many pieces of work ${member.name} runs at once`}"
                 .value=${String(member.maxConcurrency)}
                 @change=${(event: Event) => this._resize(member, event)}
               >
-              <span class="console-faint">at once · it restarts between runs to take a new number</span>
+              <span class="console-faint">${member.kind === 'runner'
+                ? 'jobs at once · a runner past the number is taken away once its job ends'
+                : 'at once · it restarts between runs to take a new number'}</span>
             </dd>
           </div>
           <div>
             <dt>Repositories</dt>
-            <dd>${member.repos.length === 0
+            <dd>${member.kind === 'runner'
+              ? html`<span class="console-faint">none — a runner member runs whatever the organization's workflows send it</span>`
+              : member.repos.length === 0
               ? html`<span class="console-standing is-held">none assigned</span> <a class="console-link" href="#/repositories">assign one</a>`
               : member.repos.map((repo) => html`<a class="console-chip" href="https://github.com/${repo}" target="_blank" rel="noopener noreferrer">${repo}</a>`)}</dd>
           </div>
@@ -260,7 +273,8 @@ export class ShipyardFleet extends LitElement {
             <h1>Fleet</h1>
             <p class="console-lede">
               The machines that host coding agents. One fleet member is one machine and one Claude account;
-              each works only the repositories assigned to it.
+              each works only the repositories assigned to it. A runner member is a machine that runs the
+              organization's GitHub Actions jobs instead.
             </p>
           </div>
           <button class="console-button is-primary" type="button" ?disabled=${this._busy === 'enroll'} @click=${() => this._enroll()}>Enroll a machine</button>

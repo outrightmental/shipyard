@@ -1,5 +1,5 @@
 import { issueColor, NEUTRAL_COLOR, workColor } from '../shared/issue-colors.js';
-import type { DashboardState, CylinderState, BroadcastEventData, EventLine, LifecyclePair, IssueCard, PRCard, WorkHold, AccountUsage, UsageWindowReading, ClockTimeRef, ApprovalPress, PullRequestApprovalState, PullRequestApprovalStatus, ActionFailure, DiskSpace } from './types.js';
+import type { JobRef, DashboardState, CylinderState, BroadcastEventData, EventLine, LifecyclePair, IssueCard, PRCard, WorkHold, AccountUsage, UsageWindowReading, ClockTimeRef, ApprovalPress, PullRequestApprovalState, PullRequestApprovalStatus, ActionFailure, DiskSpace } from './types.js';
 import { formatBytes, formatClockTime, formatDuration, localizeClockTimes } from '../shared/format.js';
 import { freezePillActivity, pillsDark } from '../shared/pill-activity.js';
 import { approvalStatusExpired, approveKey, approveRequestMessage, isApprovalOutcome, type ApproveTarget } from '../shared/pill-approval.js';
@@ -256,6 +256,25 @@ function applyIterationStart(state: DashboardState, data: Record<string, unknown
   );
 }
 
+/** The GitHub Actions job an action-start says its cylinder runs, or null when it says none (or nothing whole). */
+export function jobRefOf(value: unknown): JobRef | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const job = value as Record<string, unknown>;
+  const id = job['id'];
+  const runId = job['runId'];
+  if (typeof id !== 'number' || typeof runId !== 'number') return null;
+  const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+  return {
+    id,
+    runId,
+    title: text(job['title']) || text(job['name']) || 'job',
+    workflow: text(job['workflow']),
+    name: text(job['name']),
+    url: text(job['url']),
+    branch: typeof job['branch'] === 'string' && job['branch'] !== '' ? job['branch'] : null,
+  };
+}
+
 function applyActionStart(state: DashboardState, data: Record<string, unknown>, atMs: number): DashboardState {
   const idx = ((data['actionIndex'] as number) || 1) - 1;
   const issueNumber = (data['issueNumber'] as number | undefined) ?? null;
@@ -279,7 +298,9 @@ function applyActionStart(state: DashboardState, data: Record<string, unknown>, 
     // of the PR itself when it closes no issue, so a working cylinder is never
     // gray (issue #280).
     const colorIssue = issueNumber ?? (prNumber !== null ? resolveIssueForPR(state, prNumber) : undefined);
-    const ic = workColor(colorIssue, prNumber);
+    // A runner's job is neither, and takes its run's hue: the jobs of one run share it.
+    const job = jobRefOf(data['job']);
+    const ic = workColor(colorIssue, prNumber) ?? (job ? issueColor(job.runId) : null);
 
     cylinders = [...cylinders];
     cylinders[idx] = {
@@ -294,6 +315,7 @@ function applyActionStart(state: DashboardState, data: Record<string, unknown>, 
       prNumber,
       issueTitle: typeof data['issueTitle'] === 'string' ? data['issueTitle'] : null,
       prTitle: typeof data['pullRequestTitle'] === 'string' ? data['pullRequestTitle'] : null,
+      job,
       model: (data['model'] as string) ?? null,
       thinkingLines: [],
       actionStartedAt: typeof data['startedAt'] === 'number' ? data['startedAt'] : Date.now(),
@@ -479,6 +501,7 @@ function applyEngineIdle(state: DashboardState, data: Record<string, unknown>): 
     prNumber: null,
     issueTitle: null,
     prTitle: null,
+    job: null,
     actionType: null,
     actionStartedAt: null,
     thinkingLines: [],

@@ -111,6 +111,16 @@ export class PlatformClient {
     };
   }
 
+  /**
+   * A token a runner member registers one of its runners with, or removes one
+   * with: GitHub's own, for the organization, good for an hour. Only a runner
+   * member is given one.
+   */
+  async runnerToken(kind: "registration" | "remove"): Promise<{ token: string; org: string; expiresAt: string }> {
+    const body = await this.call<{ token: string; org: string; expiresAt: string }>("POST", "/fleet/runner-token", { kind });
+    return { token: body.token, org: body.org, expiresAt: body.expiresAt };
+  }
+
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
     let res: Response;
     const began = performance.now();

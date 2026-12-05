@@ -285,6 +285,11 @@ export class FleetMember {
     });
   }
 
+  /** The member's line to Shipyard: what a runner member asks for its runners' tokens on. */
+  get platform(): PlatformClient {
+    return this.client;
+  }
+
   /** The member's configuration, as it last heard it. */
   get config(): MemberConfig {
     if (!this.current) throw new Error("the member has not joined yet");

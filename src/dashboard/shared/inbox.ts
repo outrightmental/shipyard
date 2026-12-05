@@ -203,9 +203,8 @@ function failedWork(failure: ActionFailure, works: readonly WorkView[]): WorkVie
 
 /**
  * A card for every action that failed and has not been taken up again or since
- * succeeded. Shipyard
- * retries a failed action by itself, so there is nothing a person must do —
- * but a failure used to be one red line scrolling out of a four-line log, and
+ * succeeded. Shipyard retries a failed action by itself, so there is nothing a
+ * person must do — but a failure used to be one red line scrolling out of a four-line log, and
  * a person who wants to look should not have to catch it going by.
  */
 function failureCards(

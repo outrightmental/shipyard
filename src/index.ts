@@ -1269,6 +1269,12 @@ async function runEngine(
             actionIndex: engineIndex + 1,
             totalActions: globalMaxConcurrency,
             repo: ctx.repoKey,
+            // The work it was on, as its action-start said: the dashboard
+            // clears an earlier failure on it (#57) even when a reconnect's
+            // replay has lost the start.
+            issueNumber: action.issueNumber ?? null,
+            pullRequestNumber:
+              action.type !== "start-implementation" ? action.pullRequestNumber : null,
             noCommitsPushed: result.noCommitsPushed || false,
             // A squash-merge GitHub refused for a stale base (#40) completed
             // nominally but merged nothing: the dashboard must not say merged.

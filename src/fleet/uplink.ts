@@ -12,6 +12,13 @@ import { PlatformRefusal, type MemberReport, type PlatformClient } from "./platf
  * at a time, each batch sent only once the one before it has been taken. And
  * a heartbeat when there has been nothing to say for a while.
  *
+ * Events are gathered before they are sent. One a person is waiting on (an
+ * approval, a hold, a shutdown, an error) goes within a second, and takes
+ * everything gathered before it along; the rest wait up to `GATHER_MS` for
+ * company. Until 2026-12-06 every event waited only 400 ms, and a busy member
+ * posted 2,900 times an hour with one event in almost every post: a Lambda
+ * call and a member-row write each. Gathered, it posts a few hundred times.
+ *
  * Down, over a socket: what cannot wait for the next heartbeat. That its
  * configuration changed, a decision an operator made, a release.
  *
@@ -23,9 +30,35 @@ import { PlatformRefusal, type MemberReport, type PlatformClient } from "./platf
  * sends it when the platform is back.
  */
 
-/** Events are held this long for others to join them before a batch is sent. */
-export const FLUSH_AFTER_MS = 400;
-/** At most this many events in one post (the platform takes 500). */
+/** An event a person is waiting on is sent within this long, with everything gathered before it. */
+export const PROMPT_MS = 1_000;
+/**
+ * Any other event waits at most this long for others to join it. Equal to the
+ * system reading's interval and to how often the platform writes that a member
+ * was seen (src/platform/fleet.ts), so a busy member's posts cost one member-row
+ * write each and carry one reading of its machine.
+ */
+export const GATHER_MS = 15_000;
+/**
+ * The events a person is waiting on, or that change what the fleet may do:
+ * sent within `PROMPT_MS`. The rest (the log, readings, progress) can wait.
+ */
+export const PROMPT_EVENTS: ReadonlySet<string> = new Set([
+  "workflow-approval",
+  "pull-request-approval",
+  "pull-request-approve",
+  "work-hold",
+  "work-hold-cleared",
+  "github-rate-limit",
+  "github-rate-limit-cleared",
+  "action-error",
+  "cylinder-cancel",
+  "project-removed",
+  "shutdown-requested",
+  "engine-shutdown",
+  "app-shutdown",
+]);
+/** At most this many events in one post (the platform takes 500); a queue this long is sent at once. */
 export const MAX_BATCH = 200;
 /** A batch is cut before its JSON passes this, so no post is ever too large to take. */
 export const MAX_BATCH_BYTES = 512 * 1024;
@@ -82,7 +115,10 @@ export interface UplinkOptions {
   /** For tests: a socket that is not one. */
   openSocket?: (url: string, token: string) => WebSocket;
   heartbeatMs?: number;
-  flushAfterMs?: number;
+  /** For tests: `PROMPT_MS`. */
+  promptMs?: number;
+  /** For tests: `GATHER_MS`. */
+  gatherMs?: number;
 }
 
 export class Uplink {
@@ -90,6 +126,8 @@ export class Uplink {
   private pumping = false;
   private stopped = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When what is queued must be sent by, epoch millis; null with nothing queued that is not already on its way. */
+  private dueAtMs: number | null = null;
   private beatTimer: ReturnType<typeof setInterval> | null = null;
   private lastPostAtMs = 0;
   private retryMs = RETRY_FIRST_MS;
@@ -129,7 +167,10 @@ export class Uplink {
     this.stopped = false;
     this.unsubscribe = this.options.emitter.subscribe((event) => this.enqueue(event));
     this.beatTimer = setInterval(() => {
-      if (!this.pumping && Date.now() - this.lastPostAtMs >= (this.options.heartbeatMs ?? HEARTBEAT_MS)) void this.beat();
+      if (this.pumping || Date.now() - this.lastPostAtMs < (this.options.heartbeatMs ?? HEARTBEAT_MS)) return;
+      // Events waiting for company are a better heartbeat than none.
+      if (this.queue.length > 0) this.sendNow();
+      else void this.beat();
     }, Math.min(5_000, this.options.heartbeatMs ?? HEARTBEAT_MS));
     this.beatTimer.unref?.();
     this.connectSocket();
@@ -139,13 +180,29 @@ export class Uplink {
     if (this.stopped) return;
     this.queue.push(event);
     if (this.queue.length > MAX_QUEUE) this.queue = compactQueue(this.queue);
-    if (this.flushTimer === null && !this.pumping) {
-      this.flushTimer = setTimeout(() => {
-        this.flushTimer = null;
-        void this.pump();
-      }, this.options.flushAfterMs ?? FLUSH_AFTER_MS);
-      this.flushTimer.unref?.();
+    const waitMs = this.queue.length >= MAX_BATCH ? 0
+      : PROMPT_EVENTS.has(event.type) ? (this.options.promptMs ?? PROMPT_MS)
+      : (this.options.gatherMs ?? GATHER_MS);
+    const dueAtMs = Date.now() + waitMs;
+    if (this.dueAtMs === null || dueAtMs < this.dueAtMs) {
+      this.dueAtMs = dueAtMs;
+      this.arm();
     }
+  }
+
+  /** Set the timer for when what is queued is due. A post on its way arms it again when it is done. */
+  private arm(): void {
+    if (this.pumping || this.dueAtMs === null) return;
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    this.flushTimer = setTimeout(() => this.sendNow(), Math.max(0, this.dueAtMs - Date.now()));
+    this.flushTimer.unref?.();
+  }
+
+  /** Send everything queued now, whenever it was due. */
+  private sendNow(): void {
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    void this.pump();
   }
 
   /** The next batch: as many of the events at the head of the queue as one post takes. */
@@ -161,23 +218,41 @@ export class Uplink {
     return batch;
   }
 
-  /** Send what is waiting, a batch at a time, in order. Never throws. */
+  /**
+   * Send what is waiting, a batch at a time, in order. Never throws. What is
+   * queued while a post is on its way is not owed by this pump: it waits for
+   * its own time, unless enough of it has gathered to fill a batch.
+   */
   private async pump(): Promise<void> {
     if (this.pumping) return;
     this.pumping = true;
+    this.dueAtMs = null;
+    let owed = this.queue.length;
     try {
       while (!this.stopped && this.queue.length > 0) {
+        // A queue compacted through an outage owes no more than it holds.
+        owed = Math.min(owed, this.queue.length);
+        if (owed === 0 && this.queue.length < MAX_BATCH && (this.dueAtMs === null || this.dueAtMs > Date.now())) break;
         const batch = this.nextBatch();
         try {
           const ack = await this.options.client.events(this.report(), batch);
           this.queue.splice(0, batch.length);
+          owed = Math.max(0, owed - batch.length);
           this.posted(ack);
         } catch (error) {
+          const before = this.queue.length;
           if (!(await this.failed(error, batch.length))) return;
+          owed = Math.max(0, owed - Math.max(0, before - this.queue.length));
         }
       }
     } finally {
       this.pumping = false;
+      if (this.queue.length > 0) {
+        this.dueAtMs ??= Date.now() + (this.options.gatherMs ?? GATHER_MS);
+        this.arm();
+      } else {
+        this.dueAtMs = null;
+      }
     }
   }
 
@@ -240,10 +315,15 @@ export class Uplink {
       this.flushTimer = null;
     }
     const deadline = Date.now() + timeoutMs;
+    // Whatever is queued is due now, and so is all that joins it while this waits.
+    this.dueAtMs = 0;
     void this.pump();
     while ((this.pumping || this.queue.length > 0) && Date.now() < deadline && !this.stopped) {
       await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
-      if (!this.pumping && this.queue.length > 0) void this.pump();
+      if (!this.pumping && this.queue.length > 0) {
+        this.dueAtMs = 0;
+        void this.pump();
+      }
     }
   }
 

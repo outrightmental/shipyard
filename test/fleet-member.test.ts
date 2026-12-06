@@ -26,6 +26,8 @@ import { systemReadingOf, type SystemReading } from "../src/shared/system.js";
 const RELEASE = "0123456789abcdef0123456789abcdef01234567";
 const NEXT_RELEASE = "89abcdef0123456789abcdef0123456789abcdef";
 const HOST = hostInfo();
+/** A member of these tests gathers its events for a moment, not the quarter-minute a real one does. */
+const GATHER = { promptMs: 50, gatherMs: 200 };
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const APP_PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
@@ -141,6 +143,7 @@ async function startMember(
     home: h.home,
     commit: options.commit === undefined ? RELEASE : options.commit,
     system: options.system ?? false,
+    gather: GATHER,
     update: async ({ target, dryRun }) => {
       updates.push({ target, dryRun: dryRun === true });
       return options.update?.(target, dryRun === true) ?? { ok: true, head: RELEASE, to: RELEASE, moved: false };
@@ -345,7 +348,7 @@ test("a platform out of reach holds nothing up: the member keeps what matters an
   const emitter = new EventEmitter();
   const logs: string[] = [];
   const member = new FleetMember({
-    emitter, log: (line) => logs.push(line), home: h.home, commit: RELEASE,
+    emitter, log: (line) => logs.push(line), home: h.home, commit: RELEASE, gather: GATHER,
     update: async () => ({ ok: true, head: RELEASE, to: RELEASE, moved: false }),
     fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (down) throw new Error("getaddrinfo ENOTFOUND");

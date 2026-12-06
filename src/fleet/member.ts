@@ -198,6 +198,8 @@ export interface FleetMemberOptions {
   /** For tests. */
   fetchImpl?: typeof fetch;
   openSocket?: UplinkSocket;
+  /** How long events are gathered before they are posted (uplink.ts). For tests. */
+  gather?: { promptMs?: number; gatherMs?: number };
   update?: typeof fastForwardTo;
   commit?: string | null;
 }
@@ -276,6 +278,7 @@ export class FleetMember {
       onUnenrolled: (refusal) => this.unenrolled(refusal),
       log: options.log,
       ...(options.openSocket ? { openSocket: options.openSocket } : {}),
+      ...options.gather,
     });
     this.system = options.system === false ? null : new SystemMonitor({
       emitter: options.emitter,

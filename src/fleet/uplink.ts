@@ -192,7 +192,7 @@ export class Uplink {
 
   /** Set the timer for when what is queued is due. A post on its way arms it again when it is done. */
   private arm(): void {
-    if (this.pumping || this.dueAtMs === null) return;
+    if (this.pumping || this.stopped || this.dueAtMs === null) return;
     if (this.flushTimer !== null) clearTimeout(this.flushTimer);
     this.flushTimer = setTimeout(() => this.sendNow(), Math.max(0, this.dueAtMs - Date.now()));
     this.flushTimer.unref?.();
@@ -247,7 +247,7 @@ export class Uplink {
       }
     } finally {
       this.pumping = false;
-      if (this.queue.length > 0) {
+      if (this.queue.length > 0 && !this.stopped) {
         this.dueAtMs ??= Date.now() + (this.options.gatherMs ?? GATHER_MS);
         this.arm();
       } else {
@@ -335,6 +335,7 @@ export class Uplink {
     for (const timer of [this.flushTimer, this.socketTimer]) if (timer !== null) clearTimeout(timer);
     for (const timer of [this.beatTimer, this.pingTimer]) if (timer !== null) clearInterval(timer);
     this.flushTimer = this.socketTimer = null;
+    this.dueAtMs = null;
     this.beatTimer = this.pingTimer = null;
     this.socket?.removeAllListeners();
     this.socket?.close();

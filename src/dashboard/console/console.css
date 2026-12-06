@@ -249,6 +249,10 @@ html, body {
 .console-grid .console-card { margin-bottom: 0; }
 .console-card.is-down { border-color: rgba(var(--color-red-rgb), .45); }
 .console-card.is-held { border-color: rgba(var(--color-orange-rgb), .38); }
+/* While a repository is dragged: every card that would take it is outlined, and the one under the pointer is lit. */
+.console-member { transition: border-color .12s, box-shadow .12s, background .12s; }
+.console-member.is-droppable { border-style: dashed; border-color: var(--shell-line-strong); }
+.console-member.is-drop { border-style: solid; border-color: var(--trim-bright); background: var(--shell-raised-2); box-shadow: 0 0 0 3px rgba(var(--trim-rgb), .16); }
 .console-card-head { display: flex; align-items: center; gap: 10px; }
 .console-card-head h2 {
   flex: 1;
@@ -332,6 +336,11 @@ html, body {
   white-space: nowrap;
 }
 .console-chip:hover, .console-chip:focus-visible { color: var(--shell-fg-bright); border-color: var(--shell-line-strong); outline: none; }
+/* A member's repository can be dragged onto another member's card to re-assign it. */
+.console-chip[draggable="true"] { cursor: grab; }
+.console-chip[draggable="true"]:active { cursor: grabbing; }
+.console-chip.is-dragged { opacity: .45; border-style: dashed; }
+.console-chip.is-pending { opacity: .7; border-style: dashed; color: var(--shell-fg-dim); }
 .console-tag { height: 18px; margin-left: 6px; color: var(--shell-fg-dim); }
 .console-tag.is-down { color: var(--color-red); border-color: rgba(var(--color-red-rgb), .45); background: rgba(var(--color-red-rgb), .1); }
 

@@ -8,7 +8,7 @@ import { ApiError, errorLine, type Api } from "../src/dashboard/console/api.js";
 import type { Auth } from "../src/dashboard/console/auth.js";
 import { normalizeConfig } from "../src/dashboard/console/config.js";
 import { noticeCard, sumFleet } from "../src/dashboard/console/fleet-merge.js";
-import { enrollCommands, memberStanding } from "../src/dashboard/console/fleet-page.js";
+import { enrollCommands, memberStanding, REPO_DRAG_TYPE, reposShown, ShipyardFleet } from "../src/dashboard/console/fleet-page.js";
 import { FleetStore } from "../src/dashboard/console/fleet-store.js";
 import {
   forgetKeptRepositories,
@@ -31,7 +31,7 @@ import { fleetNotices } from "../src/shared/notices.js";
 import { CENTRAL_MEMBER_ID, type ConsoleState, type FleetMember, type GitHubStatus, type SubscribedRepo } from "../src/shared/protocol.js";
 import { isProcessKey, replayOp } from "../src/shared/replay-cache.js";
 import { systemReadingOf } from "../src/shared/system.js";
-import { click, findTemplate, findTemplates, flatten, makeEvent, paintField, stateWith, tokensPalette, triplet } from "./dashboard-helpers.js";
+import { click, findTemplate, findTemplates, flatten, makeEvent, paintField, stateWith, tokensPalette, triplet, type Template } from "./dashboard-helpers.js";
 
 // The console (#3): Shipyard's dashboard as the sum of its fleet's, the
 // burning section grouped by fleet member with each member's own usage in its
@@ -1139,6 +1139,179 @@ test("a member's standing is said in a word, by the platform's clock", () => {
   assert.equal(memberStanding({ ...on, commit: "abc1234" }, null, NOW).word, "online");
   const wrong = memberStanding({ ...on, notes: [{ code: "CLAUDE_AUTH", message: "log in", at: at() }] }, release, NOW);
   assert.deepEqual([wrong.word, wrong.tone, wrong.detail], ["needs attention", "down", "log in"]);
+});
+
+// ── Re-assigning by drag and drop ───────────────────────────────────────────
+
+/** The Fleet page drawn from a fleet that has been read, without a browser, with a platform that answers as `answer` says. */
+function fleetPage(answer: (path: string, body: unknown) => Promise<unknown> = async () => ({})) {
+  const page = new ShipyardFleet();
+  const puts: Array<[string, unknown]> = [];
+  let refreshed = 0;
+  const api = { put: async (path: string, body: unknown) => { puts.push([path, body]); return answer(path, body); } } as unknown as Api;
+  const members = [member("m_a", "atlas", ["acme/widgets", "acme/tools"]), member("m_b", "borealis", ["acme/gadgets"]), member("m_c", "cirrus", [])];
+  const repos = [subscribed("acme/widgets", "m_a"), subscribed("acme/tools", "m_a"), subscribed("acme/gadgets", "m_b")];
+  const store = {
+    refresh: async () => { refreshed += 1; },
+    now: () => NOW,
+    getState: () => ({ fleet: null }),
+  } as unknown as FleetStore;
+  Object.assign(page, {
+    api, store,
+    _view: { loaded: true, error: null, connection: "connected", release: null, operatorEmail: null, members, repos, github: GITHUB, engineDefaults: {}, clockSkewMs: 0 },
+  });
+  const card = (name: string) => findTemplates(page.render(), "console-member is-").find((t) => flatten(t).includes(`Name of ${name}`));
+  const chip = (repo: string) => findTemplates(page.render(), "console-chip").find((t) => flatten(t).includes(`>${repo}</a>`));
+  return { page, puts, card, chip, refreshed: () => refreshed };
+}
+
+/** A drag event, as the browser would hand one: what was carried, and whether the default was prevented. */
+function dragEvent() {
+  const carried = new Map<string, string>();
+  const event = {
+    prevented: false,
+    preventDefault() { event.prevented = true; },
+    dataTransfer: {
+      effectAllowed: "uninitialized", dropEffect: "none",
+      setData: (type: string, value: string) => { carried.set(type, value); },
+    },
+    carried,
+  };
+  return event;
+}
+
+/** Call the handler an element binds to `on`, as the browser would on that event. */
+function fire(template: Template | undefined, on: string, event: ReturnType<typeof dragEvent> = dragEvent()) {
+  assert.ok(template, "the element is rendered");
+  const from = template.strings.findIndex((part) => part.trimEnd().endsWith(`@${on}=`));
+  assert.ok(from >= 0, `the element listens for ${on}`);
+  const handler = template.values[from] as (event: unknown) => void;
+  assert.equal(typeof handler, "function");
+  handler(event);
+  return event;
+}
+
+
+test("a member's repository is a draggable link to GitHub, and every card is a place to drop one", () => {
+  const { page, chip, card } = fleetPage();
+  const widgets = flatten(chip("acme/widgets"));
+  assert.ok(widgets.includes('href="https://github.com/acme/widgets"'), "a plain click still goes to GitHub");
+  assert.ok(widgets.includes('target="_blank"'));
+  assert.ok(widgets.includes('draggable="true"'));
+  for (const name of ["atlas", "borealis", "cirrus"]) {
+    for (const on of ["dragenter", "dragover", "dragleave", "drop"]) fire(card(name), on);
+  }
+  assert.ok(flatten(page.render()).includes("Drag a repository from one member onto another"), "the page says it can be done");
+});
+
+test("a repository dragged onto another member is assigned to it, as the Repositories page would, and the fleet is read again", async () => {
+  const { page, puts, card, chip, refreshed } = fleetPage();
+
+  const start = fire(chip("acme/widgets"), "dragstart");
+  assert.equal(start.prevented, false);
+  assert.equal(start.dataTransfer.effectAllowed, "move");
+  assert.equal(start.carried.get(REPO_DRAG_TYPE), "acme/widgets");
+  assert.ok(flatten(chip("acme/widgets")).includes("is-dragged"));
+
+  // Every other card reads as somewhere it can go; the one it came from does not.
+  assert.ok(flatten(card("borealis")).includes("is-droppable"));
+  assert.ok(flatten(card("cirrus")).includes("is-droppable"));
+  assert.ok(!/is-drop/.test(flatten(card("atlas")).split(">")[0]!));
+
+  // Over its own card, the drop is not taken.
+  assert.equal(fire(card("atlas"), "dragover").prevented, false);
+
+  // Over borealis, borealis is lit as the target, and stays lit as the pointer crosses its own elements.
+  assert.equal(fire(card("borealis"), "dragenter").prevented, true);
+  const over = fire(card("borealis"), "dragover");
+  assert.equal(over.prevented, true);
+  assert.equal(over.dataTransfer.dropEffect, "move");
+  assert.ok(flatten(card("borealis")).includes("is-drop"));
+  fire(card("borealis"), "dragenter"); // into one of its elements
+  fire(card("borealis"), "dragleave"); // out of the card itself
+  assert.ok(flatten(card("borealis")).includes("is-drop"), "still the target");
+  fire(card("borealis"), "dragleave");
+  assert.ok(!flatten(card("borealis")).includes("is-drop\""), "left: no longer the target");
+  assert.ok(flatten(card("borealis")).includes("is-droppable"));
+
+  fire(card("borealis"), "dragenter");
+  const drop = fire(card("borealis"), "drop");
+  assert.equal(drop.prevented, true);
+  // While the platform is asked, the repository is shown where it is going, as pending, and both cards are busy.
+  assert.ok(flatten(card("borealis")).includes('console-chip is-pending'));
+  assert.ok(!flatten(card("atlas")).includes(">acme/widgets<"));
+  assert.ok(flatten(card("atlas")).includes('aria-busy="true"'));
+  assert.ok(flatten(card("borealis")).includes('aria-busy="true"'));
+  assert.ok(!/is-drop/.test(flatten(page.render()).replace(/is-dropp?able/g, "")), "no card is lit once it is dropped");
+
+  await settle();
+  assert.deepEqual(puts, [["/repos/acme/widgets", { memberId: "m_b" }]]);
+  assert.equal(refreshed(), 1);
+  assert.ok(!flatten(page.render()).includes("is-pending"), "drawn as the fleet is read, once it is");
+  assert.ok(!flatten(page.render()).includes("is-droppable"));
+});
+
+test("a repository dropped onto a member with none is shown there; dropped onto its own member, nothing is done", async () => {
+  const { page, puts, card, chip, refreshed } = fleetPage();
+  fire(chip("acme/gadgets"), "dragstart");
+  fire(card("cirrus"), "dragenter");
+  fire(card("cirrus"), "drop");
+  assert.ok(flatten(card("cirrus")).includes("is-pending"));
+  assert.ok(!flatten(card("cirrus")).includes("none assigned"));
+  assert.ok(flatten(card("borealis")).includes("none assigned"));
+  await settle();
+  assert.deepEqual(puts, [["/repos/acme/gadgets", { memberId: "m_c" }]]);
+
+  // Onto its own card: no call, and the drop is not taken.
+  fire(chip("acme/tools"), "dragstart");
+  fire(card("atlas"), "dragenter");
+  const drop = fire(card("atlas"), "drop");
+  assert.equal(drop.prevented, false);
+  fire(chip("acme/tools"), "dragend");
+  await settle();
+  assert.equal(puts.length, 1);
+  assert.equal(refreshed(), 1);
+  assert.ok(!flatten(page.render()).includes("is-dragged"));
+
+  // Anything else dragged over a card, not a repository from the page, is not taken.
+  assert.equal(fire(card("borealis"), "dragover").prevented, false);
+  fire(card("borealis"), "drop");
+  await settle();
+  assert.equal(puts.length, 1);
+});
+
+test("a re-assignment the platform refuses says why in the banner, and the cards go back to how they were", async () => {
+  const { page, puts, card, chip, refreshed } = fleetPage(async () => {
+    throw new ApiError(409, "MEMBER_RETIRED", "borealis has been retired", "pick another member");
+  });
+  fire(chip("acme/widgets"), "dragstart");
+  fire(card("borealis"), "dragenter");
+  fire(card("borealis"), "drop");
+  await settle();
+  assert.deepEqual(puts, [["/repos/acme/widgets", { memberId: "m_b" }]]);
+  assert.equal(refreshed(), 0);
+  const markup = flatten(page.render());
+  assert.ok(markup.includes('class="console-banner" role="alert">borealis has been retired — pick another member<'));
+  assert.ok(flatten(card("atlas")).includes(">acme/widgets</a>"), "back on atlas");
+  assert.ok(!flatten(card("borealis")).includes("acme/widgets"));
+  assert.ok(!markup.includes('aria-busy="true"'));
+
+  // Nothing is picked up while another change is under way.
+  Object.assign(page, { _busy: "rename:m_c" });
+  assert.equal(fire(chip("acme/widgets"), "dragstart").prevented, true);
+  assert.equal(fire(card("borealis"), "dragover").prevented, false);
+});
+
+test("a card shows its member's repositories, with one being moved drawn where it is going", () => {
+  const atlas = member("m_a", "atlas", ["acme/widgets", "acme/tools"]);
+  const borealis = member("m_b", "borealis", ["acme/gadgets"]);
+  const moving = { repo: "acme/widgets", from: "m_a", to: "m_b" };
+  assert.deepEqual(reposShown(atlas, null), [{ repo: "acme/widgets", pending: false }, { repo: "acme/tools", pending: false }]);
+  assert.deepEqual(reposShown(atlas, moving), [{ repo: "acme/tools", pending: false }]);
+  assert.deepEqual(reposShown(borealis, moving), [{ repo: "acme/gadgets", pending: false }, { repo: "acme/widgets", pending: true }]);
+  // Once the fleet as read again has it there, it is borealis's own, not pending.
+  const arrived = member("m_b", "borealis", ["acme/gadgets", "acme/widgets"]);
+  assert.deepEqual(reposShown(arrived, moving), [{ repo: "acme/gadgets", pending: false }, { repo: "acme/widgets", pending: false }]);
 });
 
 test("a machine is told what to run with the code it was given", () => {

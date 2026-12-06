@@ -1,7 +1,7 @@
 import { LitElement, html, nothing } from 'lit';
 import type { AvailableRepo, GitHubStatus, RepoSettings, SubscribedRepo } from '../../shared/protocol.js';
 import { formatClockTime } from '../shared/format.js';
-import { errorLine, type Api } from './api.js';
+import { errorLine, repoPath, type Api } from './api.js';
 import { effortSelect, modelInput } from './engine-fields.js';
 import type { ConsoleView, FleetStore } from './fleet-store.js';
 import { icons } from './icons.js';
@@ -379,8 +379,7 @@ export class ShipyardRepos extends LitElement {
   // ── Repositories ───────────────────────────────────────────────────────────
 
   private _path(repo: string): string {
-    const [owner, name] = repo.split('/');
-    return `/repos/${encodeURIComponent(owner ?? '')}/${encodeURIComponent(name ?? '')}`;
+    return repoPath(repo);
   }
 
   private _subscribe(row: RepoRow) {

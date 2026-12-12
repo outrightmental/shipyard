@@ -833,6 +833,8 @@ test("installing the service again leaves a running member as it is, and one fro
     ran.length = 0;
     assert.equal(installService(mac).unchanged, true);
     assert.ok(!ran.some((command) => command.startsWith("launchctl bootout")));
+    // A checkout whose path is the start of the installed one's is another checkout.
+    assert.ok(installService({ ...mac, repoRoot: "/src/ship" }).elsewhere);
     const windows = { home, platform: "win32" as const, repoRoot: "C:\\src\\shipyard", nodePath: "node.exe", exec, launch };
     installService(windows);
     writeFileSync(join(home, "service.pid"), "4242\n");
@@ -841,6 +843,7 @@ test("installing the service again leaves a running member as it is, and one fro
     assert.equal(installService(windows).unchanged, true);
     assert.deepEqual(launched, [], "not started a second time");
     assert.ok(!ran.some((command) => command.startsWith("taskkill")));
+    assert.ok(installService({ ...windows, repoRoot: "C:\\src\\ship" }).elsewhere);
   } finally {
     delete process.env["DISPLAY"];
     rmSync(home, { recursive: true, force: true });

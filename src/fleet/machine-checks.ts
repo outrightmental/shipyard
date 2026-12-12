@@ -103,6 +103,7 @@ export const LOGROTATE_TIMER_CONTENT = `# Written by Shipyard's fleet enrollment
 OnCalendar=
 OnCalendar=*:0/15
 AccuracySec=1min
+RandomizedDelaySec=0
 `;
 
 export const LOGROTATE_CRON_CONTENT = `# Written by Shipyard's fleet enrollment (npm run enroll): run logrotate every
@@ -328,10 +329,15 @@ export function logsSizeCapped(dryRun: string | null, logs: readonly string[]): 
   });
 }
 
-/** How often a systemd calendar spec comes round, in millis, from what `systemd-analyze calendar --iterations=2` prints. */
+/**
+ * How often a systemd calendar spec comes round, in millis, from what
+ * `systemd-analyze calendar --iterations=2` prints. Each time it prints is in
+ * UTC either on an "(in UTC):" line after it or, on a machine whose own zone
+ * is UTC (which prints no such line), on its own line.
+ */
 export function calendarEveryMs(output: string | null): number | null {
   if (output === null) return null;
-  const times = [...output.matchAll(/\(in UTC\): \w+ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC/g)].map((m) => Date.parse(`${m[1]!.replace(" ", "T")}Z`));
+  const times = [...output.matchAll(/: \w+ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$/gm)].map((m) => Date.parse(`${m[1]!.replace(" ", "T")}Z`));
   return times.length >= 2 && Number.isFinite(times[0]) && Number.isFinite(times[1]) ? times[1]! - times[0]! : null;
 }
 

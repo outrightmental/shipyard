@@ -142,10 +142,12 @@ export function windowsServiceCommand(scriptFile: string): { command: string; ar
 
 // ── macOS ────────────────────────────────────────────────────────────────────
 
+const xmlEscape = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 /** The launchd agent: kept alive unless the member exits cleanly, which is how it says it has stopped for good. */
 export function launchdPlist(options: { home: string; repoRoot: string; nodePath: string; path: string }): string {
   const { home, repoRoot, nodePath, path } = options;
-  const esc = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const esc = xmlEscape;
   const log = posix.join(home.replace(/\\/g, "/"), "fleet.log");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -225,7 +227,7 @@ export function installService(options: ServiceOptions): ServiceResult {
     const { command, args } = windowsServiceCommand(file);
     const runValue = `${command} ${args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ")}`;
     const before = readText(file);
-    if (before !== null && !options.move && !before.includes(repoRoot)) return installedElsewhere("windows-run", file);
+    if (before !== null && !options.move && !before.includes(`Set-Location -LiteralPath ${psQuote(repoRoot)}\r\n`)) return installedElsewhere("windows-run", file);
     const script = windowsServiceScript({ home, repoRoot, nodePath });
     if (dryRun) return { installed: false, planned: true, kind: "windows-run", files: [file], hints: [`would start it at sign-in (${WINDOWS_RUN_KEY}\\${WINDOWS_RUN_VALUE})`] };
     mkdirSync(home, { recursive: true });
@@ -252,7 +254,7 @@ export function installService(options: ServiceOptions): ServiceResult {
     const dir = join(osHome, "Library", "LaunchAgents");
     const file = join(dir, `${LAUNCHD_LABEL}.plist`);
     const before = readText(file);
-    if (before !== null && !options.move && !before.includes(repoRoot)) return installedElsewhere("launchd", file);
+    if (before !== null && !options.move && !before.includes(`<key>WorkingDirectory</key><string>${xmlEscape(repoRoot)}</string>`)) return installedElsewhere("launchd", file);
     const plist = launchdPlist({ home, repoRoot, nodePath, path });
     if (dryRun) return { installed: false, planned: true, kind: "launchd", files: [file], hints: [] };
     const uid = typeof process.getuid === "function" ? process.getuid() : 501;

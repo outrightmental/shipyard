@@ -145,6 +145,16 @@ test("reading the machine: logrotate's own dry run, a timer's schedule, the keyr
     "       (in UTC): Sat 2026-12-12 11:45:00 UTC",
   ].join("\n");
   assert.equal(calendarEveryMs(quarterHour), 15 * MINUTE);
+  // A machine whose own zone is UTC prints no "(in UTC):" lines.
+  const dailyInUtc = [
+    "  Original form: daily",
+    "Normalized form: *-*-* 00:00:00",
+    "    Next elapse: Sun 2026-12-13 00:00:00 UTC",
+    "       From now: 12h left",
+    "   Iteration #2: Mon 2026-12-14 00:00:00 UTC",
+    "       From now: 1 day 12h left",
+  ].join("\n");
+  assert.equal(calendarEveryMs(dailyInUtc), 24 * 60 * MINUTE);
   assert.equal(calendarEveryMs(null), null);
 
   assert.equal(keyringKind(Buffer.from("GnomeKeyring\n\r\0\n")), "encrypted");

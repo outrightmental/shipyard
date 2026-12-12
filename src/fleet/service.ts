@@ -258,7 +258,9 @@ export function installService(options: ServiceOptions): ServiceResult {
     const plist = launchdPlist({ home, repoRoot, nodePath, path });
     if (dryRun) return { installed: false, planned: true, kind: "launchd", files: [file], hints: [] };
     const uid = typeof process.getuid === "function" ? process.getuid() : 501;
-    if (before === plist && exec("launchctl", ["print", `gui/${uid}/${LAUNCHD_LABEL}`]) !== null) {
+    // Loaded is not enough: a member that stopped for good (a clean exit) stays
+    // loaded, and is not running.
+    if (before === plist && /^\s*state = running$/m.test(exec("launchctl", ["print", `gui/${uid}/${LAUNCHD_LABEL}`]) ?? "")) {
       return { installed: true, unchanged: true, kind: "launchd", files: [file], hints: [logHint] };
     }
     mkdirSync(dir, { recursive: true });

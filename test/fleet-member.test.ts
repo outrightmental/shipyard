@@ -792,10 +792,12 @@ test("installing the service again leaves a running member as it is, and one fro
     const ran: string[] = [];
     const launched: string[] = [];
     let active = "inactive\n";
+    let macState = "running";
     const exec = (command: string, args: string[]) => {
       ran.push(`${command} ${args.join(" ")}`);
       if (args.includes("is-active")) return active;
       if (command === "tasklist") return `"powershell.exe","4242","Console","1","90,000 K"\n`;
+      if (command === "launchctl" && args[0] === "print") return `gui/501/com.outrightmental.shipyard-fleet = {\n\tstate = ${macState}\n}\n`;
       return "";
     };
     const launch = (command: string, args: string[]) => { launched.push(`${command} ${args.join(" ")}`); };
@@ -833,6 +835,11 @@ test("installing the service again leaves a running member as it is, and one fro
     ran.length = 0;
     assert.equal(installService(mac).unchanged, true);
     assert.ok(!ran.some((command) => command.startsWith("launchctl bootout")));
+    // Loaded, but stopped for good: started again.
+    macState = "not running";
+    ran.length = 0;
+    assert.equal(installService(mac).unchanged, undefined);
+    assert.ok(ran.some((command) => command.startsWith("launchctl bootstrap")));
     // A checkout whose path is the start of the installed one's is another checkout.
     assert.ok(installService({ ...mac, repoRoot: "/src/ship" }).elsewhere);
     const windows = { home, platform: "win32" as const, repoRoot: "C:\\src\\shipyard", nodePath: "node.exe", exec, launch };

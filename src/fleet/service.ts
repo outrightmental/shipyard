@@ -40,6 +40,8 @@ export interface ServiceOptions {
   path?: string;
   /** Say what would be done, and do none of it. */
   dryRun?: boolean;
+  /** Replace a member installed from another checkout, to run it from this one. */
+  move?: boolean;
   /** For tests: runs a command, returning its output or null when it fails. */
   exec?: (command: string, args: string[]) => string | null;
   /** For tests: starts a process that outlives this one. */
@@ -54,6 +56,10 @@ export interface ServiceResult {
   /** What to run by hand: to finish what could not be done, and to see the member's log. */
   hints: string[];
   planned?: boolean;
+  /** Already installed as it would be, and running: left as it was, its work not interrupted. */
+  unchanged?: boolean;
+  /** Installed from another checkout, and left so (unless `move`): the file that says so. */
+  elsewhere?: string;
 }
 
 function shell(command: string, args: string[]): string | null {
@@ -62,6 +68,29 @@ function shell(command: string, args: string[]): string | null {
   } catch {
     return null;
   }
+}
+
+/** What a file says, or null when there is none. */
+function readText(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** The result for a member installed from another checkout than this one: it is left as it is. */
+function installedElsewhere(kind: ServiceResult["kind"], file: string): ServiceResult {
+  return {
+    installed: false,
+    kind,
+    files: [],
+    elsewhere: file,
+    hints: [
+      `the member here runs from another checkout (${file} says which): run  npm run enroll  in that one, ` +
+        "or run this with --move-service to run the member from this checkout instead",
+    ],
+  };
 }
 
 /** A process that outlives this one, with nothing of this one's attached to it. */
@@ -174,8 +203,11 @@ export function systemdUnit(options: { home: string; repoRoot: string; nodePath:
 // ── Installing ───────────────────────────────────────────────────────────────
 
 /**
- * Install the member as a service of this machine and start it. One already
- * installed is replaced, and the member it was running is stopped first.
+ * Install the member as a service of this machine and start it. Run again, it
+ * leaves one already installed as it would be, and running, as it is: its work
+ * goes on. One installed differently is replaced and started again — on Linux
+ * once its agents have finished what they are running. One installed from
+ * another checkout is left alone unless `move` says to run it from this one.
  */
 export function installService(options: ServiceOptions): ServiceResult {
   const platform = options.platform ?? os.platform();
@@ -192,14 +224,21 @@ export function installService(options: ServiceOptions): ServiceResult {
     const file = join(home, "fleet-service.ps1");
     const { command, args } = windowsServiceCommand(file);
     const runValue = `${command} ${args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ")}`;
+    const before = readText(file);
+    if (before !== null && !options.move && !before.includes(repoRoot)) return installedElsewhere("windows-run", file);
+    const script = windowsServiceScript({ home, repoRoot, nodePath });
     if (dryRun) return { installed: false, planned: true, kind: "windows-run", files: [file], hints: [`would start it at sign-in (${WINDOWS_RUN_KEY}\\${WINDOWS_RUN_VALUE})`] };
     mkdirSync(home, { recursive: true });
-    stopWindowsService(home, exec);
-    writeFileSync(file, windowsServiceScript({ home, repoRoot, nodePath }));
+    const unchanged = before === script && windowsServiceRunning(home, exec);
+    if (!unchanged) {
+      stopWindowsService(home, exec);
+      writeFileSync(file, script);
+    }
     const registered = exec("reg", ["add", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/t", "REG_SZ", "/d", runValue, "/f"]) !== null;
-    launch(command, args);
+    if (!unchanged) launch(command, args);
     return {
       installed: true,
+      ...(unchanged && { unchanged: true }),
       kind: "windows-run",
       files: [file],
       hints: [
@@ -212,11 +251,17 @@ export function installService(options: ServiceOptions): ServiceResult {
   if (platform === "darwin") {
     const dir = join(osHome, "Library", "LaunchAgents");
     const file = join(dir, `${LAUNCHD_LABEL}.plist`);
+    const before = readText(file);
+    if (before !== null && !options.move && !before.includes(repoRoot)) return installedElsewhere("launchd", file);
+    const plist = launchdPlist({ home, repoRoot, nodePath, path });
     if (dryRun) return { installed: false, planned: true, kind: "launchd", files: [file], hints: [] };
+    const uid = typeof process.getuid === "function" ? process.getuid() : 501;
+    if (before === plist && exec("launchctl", ["print", `gui/${uid}/${LAUNCHD_LABEL}`]) !== null) {
+      return { installed: true, unchanged: true, kind: "launchd", files: [file], hints: [logHint] };
+    }
     mkdirSync(dir, { recursive: true });
     mkdirSync(home, { recursive: true });
-    writeFileSync(file, launchdPlist({ home, repoRoot, nodePath, path }));
-    const uid = typeof process.getuid === "function" ? process.getuid() : 501;
+    writeFileSync(file, plist);
     // One already loaded is unloaded first, so the new plist is the one that runs.
     exec("launchctl", ["bootout", `gui/${uid}`, file]);
     const installed = exec("launchctl", ["bootstrap", `gui/${uid}`, file]) !== null;
@@ -226,23 +271,36 @@ export function installService(options: ServiceOptions): ServiceResult {
   if (platform === "linux") {
     const dir = join(osHome, ".config", "systemd", "user");
     const file = join(dir, `${SERVICE_NAME}.service`);
+    const before = readText(file);
+    if (before !== null && !options.move && !before.includes(`WorkingDirectory=${repoRoot}\n`)) return installedElsewhere("systemd", file);
     const display: Record<string, string> = {};
     for (const name of ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) {
-      const value = process.env[name];
+      // Run again from a shell with no desktop (over ssh, say), the session the
+      // member was installed from is kept, not lost.
+      const value = process.env[name] || new RegExp(`^Environment=${name}=(.+)$`, "m").exec(before ?? "")?.[1];
       if (value) display[name] = value;
     }
+    const unit = systemdUnit({ home, repoRoot, nodePath, path, display });
     if (dryRun) return { installed: false, planned: true, kind: "systemd", files: [file], hints: [] };
-    mkdirSync(dir, { recursive: true });
-    mkdirSync(home, { recursive: true });
-    writeFileSync(file, systemdUnit({ home, repoRoot, nodePath, path, display }));
-    const reloaded = exec("systemctl", ["--user", "daemon-reload"]) !== null;
-    const enabled = exec("systemctl", ["--user", "enable", `${SERVICE_NAME}.service`]) !== null;
-    const started = exec("systemctl", ["--user", "restart", `${SERVICE_NAME}.service`]) !== null;
     const user = os.userInfo().username;
+    const unchanged = before === unit && exec("systemctl", ["--user", "is-active", `${SERVICE_NAME}.service`])?.trim() === "active";
+    let started = true;
+    let reloaded = true;
+    if (!unchanged) {
+      mkdirSync(dir, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      writeFileSync(file, unit);
+      reloaded = exec("systemctl", ["--user", "daemon-reload"]) !== null;
+    }
+    const enabled = exec("systemctl", ["--user", "enable", `${SERVICE_NAME}.service`]) !== null;
+    // Not waited on: a member told to stop finishes what its agents are running
+    // first, which can take hours. It starts again on the new unit once it has.
+    if (!unchanged) started = exec("systemctl", ["--user", "restart", "--no-block", `${SERVICE_NAME}.service`]) !== null;
     const linger = exec("loginctl", ["enable-linger", user]) !== null;
     const installed = reloaded && enabled && started;
     return {
       installed,
+      ...(unchanged && { unchanged: true }),
       kind: "systemd",
       files: [file],
       hints: [
@@ -259,6 +317,13 @@ export function installService(options: ServiceOptions): ServiceResult {
     files: [],
     hints: [`no service manager is known here: keep this running under one of your own:  "${nodePath}" "${join(repoRoot, "tools", "fleet-runner.mjs")}"`],
   };
+}
+
+/** Whether the script the Windows service runs is running now. */
+function windowsServiceRunning(home: string, exec: (command: string, args: string[]) => string | null): boolean {
+  const pid = readText(join(home, "service.pid"))?.trim() ?? "";
+  if (!/^\d+$/.test(pid)) return false;
+  return (exec("tasklist", ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"]) ?? "").includes(`"${pid}"`);
 }
 
 /** Stop the member the Windows script is running, and the script: before it is replaced. */

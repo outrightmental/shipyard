@@ -101,7 +101,19 @@ npm ci
 npm run enroll -- --code enr_…
 ```
 
-The script checks the machine, redeems the code, installs the member as a service that starts with the machine, and waits until Shipyard shows it online. The machine's browser opens its own dashboard.
+The script checks the machine, puts right what it can, redeems the code, installs the member as a service that starts with the machine, and waits until Shipyard shows it online. The machine's browser opens its own dashboard.
+
+What it checks, on every system a member runs on, besides Node, git and the Claude CLI's login:
+
+| | |
+| --- | --- |
+| Memory | How many cylinders it holds, at `memory_per_cylinder_gb` each after 2 GB for the system. The member never runs more, whatever the Fleet page asks. |
+| Disk | Free space on the disk the checkouts are on, at least `min_free_disk_gb`. |
+| System logs (Linux) | Logs a syslog daemon writes, such as `/var/log/syslog` and `/var/log/auth.log`, are rotated once past 256 MB, and logrotate runs every 15 minutes. If not, it writes `/etc/logrotate.d/00-shipyard-log-cap` and a drop-in for `logrotate.timer` (or a cron file). It never edits a file a package owns. |
+| Login keyring (Linux, GNOME) | It opens with no password, so nothing the member's agents run waits on one nobody is there to type. Only you can change it, so the script says how. |
+| Sleep | The machine never sleeps when idle on mains power. If it does, the script turns that off. |
+
+What needs root is written as one script, shown in full. The script runs it with `sudo`, so you type your own password in your own terminal. Run the script as often as you like: it changes only what is not yet right, and a member already installed as it would be, and running, is left running. It ends by listing anything left for you to do.
 
 ### 5. Assign
 
@@ -128,6 +140,7 @@ A fleet member is Shipyard's engine pool with its orders coming from the platfor
 | Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard (**Settings → Engine defaults**, and each repository's own settings), and a key for them in this file is ignored with a line in the member's log. |
 | Its checkouts and scratch | `~/.shipyard/checkouts` and `~/.shipyard/tmp`, whatever `SHIPYARD_HOME` says. A machine that kept them in the engine's old home directory, `~/.yoke/`, has them moved there the first time it starts. The checkouts of a repository assigned away from the member, and of one it worked before it was enrolled, are removed once they have sat unused for a day, or for `checkout_retention_hours` if that is longer; its clone of the repository, with its branches, is kept. |
 | Run it by hand | `npm run fleet` |
+| Check it and put it right | `npm run enroll` in its checkout, with no code: it keeps its enrollment and token, and puts right what it can |
 | Enroll it again | `npm run enroll -- --code <a new code>`: it stays the member it was, with its name and its repositories |
 | Retire it | **Fleet → Retire**. Its token stops working at once and the machine stops. |
 

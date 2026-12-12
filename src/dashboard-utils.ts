@@ -2,6 +2,7 @@ import { globalEventEmitter, type EventEmitter } from "./event-emitter.js";
 import type { GitHubRateLimitHold } from "./github-rate-limit.js";
 import {
   awaitsHumanReview,
+  pullRequestChecksNeedPerson,
   pullRequestNeedsRebase,
   reviewApprovalState,
   type ReviewApproval,
@@ -67,6 +68,12 @@ export interface LifecyclePair {
    * it neutral, the way it draws checks running.
    */
   needsRebase?: true;
+  /**
+   * Set while a PR's checks are failing and wait on a person: Shipyard tried
+   * to fix them on this commit and pushed nothing, so it does not try again
+   * until the branch has a new commit or the PR a comment from a person.
+   */
+  checksNeedPerson?: true;
 }
 
 function phaseSortPriority(phase: string, isBlocked: boolean): number {
@@ -131,6 +138,8 @@ export function broadcastLifecycleUpdate(
         ...(!completedIssueNumbers.has(issueNumber) && approvalOf(pr)),
         ...(!completedIssueNumbers.has(issueNumber) &&
           pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
+        ...(!completedIssueNumbers.has(issueNumber) &&
+          pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
       });
     }
   }
@@ -157,6 +166,7 @@ export function broadcastLifecycleUpdate(
       ...(isManualPullRequest(pr) && { disabled: true }),
       ...approvalOf(pr),
       ...(pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
+      ...(pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
     });
   }
 

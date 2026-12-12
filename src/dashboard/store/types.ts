@@ -160,6 +160,10 @@ export interface LifecyclePair {
    *  branch moved on, and Shipyard rebases it next and merges again (#40):
    *  progress, drawn neutral like checks running — never an error. */
   needsRebase?: boolean;
+  /** Set on a PR whose checks are failing and wait on a person: Shipyard's fix
+   *  for them on this commit pushed nothing, and it does not try the same
+   *  commit again. A new commit or a comment from a person takes it up again. */
+  checksNeedPerson?: boolean;
   /** Set on work in a repository Shipyard is subscribed to and no fleet member
    *  is assigned: it is on the field, and nothing is coming for it until one is. */
   unassigned?: boolean;

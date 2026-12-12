@@ -649,10 +649,13 @@ export async function executeAction(
         pullRequestNumber: pullRequest.number,
         phase: "address-failing-checks",
         status: "completed",
-        result: { pullRequestHeadSha: update.headSha },
+        // Read by the planner: a fix that pushed nothing is not tried again on
+        // the same commit, and the PR waits for a person.
+        result: { pullRequestHeadSha: update.headSha, ...(checksNoCommits && { noCommitsPushed: true }) },
       });
       const checksComment = checksNoCommits
-        ? "Investigated failing CI checks; no code changes were needed."
+        ? "Investigated the failing CI checks and found nothing in the code to change. " +
+          "Shipyard will not try again on this commit: push a commit or comment here to have it look again."
         : `Addressed failing CI checks and pushed a fix (${failingChecks.map((c) => c.name).join(", ") || "unknown checks"}).`;
       await postAndRecordComment(gitHubClient, sessionStore, pullRequest.number, checksComment);
       return { noCommitsPushed: checksNoCommits };
@@ -688,7 +691,7 @@ export async function executeAction(
         pullRequestNumber: pullRequest.number,
         phase: "resolve-conflicts",
         status: "completed",
-        result: { pullRequestHeadSha: update.headSha },
+        result: { pullRequestHeadSha: update.headSha, ...(conflictsNoCommits && { noCommitsPushed: true }) },
       });
       const conflictsComment = conflictsNoCommits
         ? "Investigated merge conflicts; no changes were needed."

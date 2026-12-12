@@ -168,11 +168,38 @@ function approvalCards(works: readonly WorkView[]): InboxCard[] {
   return cards;
 }
 
-/** A card for every PR Shipyard has asked a person to review on GitHub. */
+/**
+ * A card for every PR Shipyard has asked a person to review on GitHub, and for
+ * every PR whose failing checks Shipyard has stopped trying to fix on their
+ * commit, because its fix pushed nothing.
+ */
 function reviewCards(works: readonly WorkView[]): InboxCard[] {
   const cards: InboxCard[] = [];
   for (const work of works) {
     const pr = work.pair.pr;
+    if (pr && work.prUrl && work.pair.checksNeedPerson === true && pr.checksStatus === 'failure' && !work.pair.disabled && !work.engine) {
+      cards.push({
+        id: `checks:${work.key}`,
+        source: 'review',
+        workKey: work.key,
+        color: work.hue,
+        accent: 'work',
+        eyebrow: 'Its checks need you',
+        repo: work.repo,
+        title: pullRequestTitle(work),
+        facts: pullRequestFacts(work),
+        line: { text: 'Shipyard looked at the failing checks and found nothing in the code to change', tone: 'problem' },
+        action: {
+          type: 'open',
+          href: work.prUrl,
+          label: `Open PR #${pr.number}`,
+          hint: `Open PR #${pr.number} on GitHub: Shipyard tries again once its branch has a new commit or the PR a comment from you`,
+        },
+        links: workLinks(work).filter((link) => link.href !== work.prUrl),
+        dismissible: false,
+      });
+      continue;
+    }
     if (!pr || !work.prUrl || work.pair.awaitingReview !== true || work.pair.disabled || work.engine) continue;
     cards.push({
       id: `review:${work.key}`,

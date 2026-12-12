@@ -194,9 +194,7 @@ data "aws_iam_policy_document" "deploy" {
   }
   # The console's own records, in the studio's zone: that name and what is beneath it (the record that
   # proves it to the certificate), and nothing else there. The zone is the studio site's
-  # (outrightmental/OutrightMental). shipyard.outrightmental.com, the console's name for its first day,
-  # is here only so the deploy that renames it can delete the records it left; once that deploy has
-  # run, its two values come out and this is applied again.
+  # (outrightmental/OutrightMental).
   statement {
     sid       = "ConsoleZoneRecords"
     actions   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:GetHostedZone", "route53:ListTagsForResource"]
@@ -204,7 +202,7 @@ data "aws_iam_policy_document" "deploy" {
     condition {
       test     = "ForAllValues:StringLike"
       variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
-      values   = ["yard.outrightmental.com", "*.yard.outrightmental.com", "shipyard.outrightmental.com", "*.shipyard.outrightmental.com"]
+      values   = ["yard.outrightmental.com", "*.yard.outrightmental.com"]
     }
   }
   statement {

@@ -29,6 +29,7 @@ import {
   DiskSpaceHold,
   openWorkFromSnapshot,
   runCheckoutReaper,
+  UNASSIGNED_MIN_RETENTION_MS,
 } from "./checkout-reaper.js";
 import { formatBytes } from "./fs-utils.js";
 import {
@@ -713,8 +714,9 @@ interface CheckoutUpkeep {
   /** `min_free_disk_gb`, in bytes; 0 turns the low-disk eviction and hold off. */
   minFreeBytes: number;
   /**
-   * The global `checkout_retention_hours`, in milliseconds: how long a checkout
-   * of a repository no longer worked here sits untouched before it goes.
+   * The global `checkout_retention_hours`, in milliseconds, but never less than
+   * a day: how long a checkout of a repository no longer worked here sits
+   * untouched before it goes.
    */
   unassignedRetentionMs: number;
   /** When the last pass began (epoch millis); 0 before the first. */
@@ -761,6 +763,9 @@ async function runCheckoutMaintenance(
     checkoutRootDir: upkeep.rootDir,
     minFreeBytes: upkeep.minFreeBytes,
     unassignedRetentionMs: upkeep.unassignedRetentionMs,
+    // Read live: a repository can be assigned back to a fleet member mid-pass.
+    currentProjectDirs: () =>
+      contexts.map((ctx) => path.join(upkeep.rootDir, `${ctx.config.owner}-${ctx.config.repo}`)),
     claimedActions,
     reservations: upkeep.reservations,
     dryRun: upkeep.dryRun,
@@ -1770,8 +1775,9 @@ async function main(): Promise<void> {
   const upkeep: CheckoutUpkeep = {
     rootDir: defaultCheckoutRootDir(),
     minFreeBytes,
-    unassignedRetentionMs: Math.round(
-      (envConfig.checkout_retention_hours ?? DEFAULT_CHECKOUT_RETENTION_HOURS) * 3_600_000,
+    unassignedRetentionMs: Math.max(
+      UNASSIGNED_MIN_RETENTION_MS,
+      Math.round((envConfig.checkout_retention_hours ?? DEFAULT_CHECKOUT_RETENTION_HOURS) * 3_600_000),
     ),
     lastPassAtMs: 0,
     reservations: new Set<string>(),

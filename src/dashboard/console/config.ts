@@ -9,7 +9,7 @@
  *   { "apiBase": "/api",
  *     "wsUrl": "wss://ws.shipyard.outright.io",
  *     "oidc": { "issuer": "https://id.outrightmental.com", "clientId": "shipyard",
- *               "redirectUri": "https://shipyard.outrightmental.com/auth/callback",
+ *               "redirectUri": "https://yard.outrightmental.com/auth/callback",
  *               "scope": "openid profile email offline_access" },
  *     "release": "<commit>" }
  *

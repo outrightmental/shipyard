@@ -102,7 +102,7 @@ jobs:
       # resolve, so each is given two.
       - name: The platform answers on this commit, on both its names
         run: |
-          for host in shipyard.outrightmental.com shipyard.outright.io; do
+          for host in yard.outrightmental.com shipyard.outright.io; do
             ok=
             for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
               body=$(curl -fsS "https://$host/healthz" || true)
@@ -122,7 +122,7 @@ jobs:
         run: |
           seen=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "https://shipyard.outright.io/?moved=1" || true)
           echo "$seen"
-          if [ "$seen" != "301 https://shipyard.outrightmental.com/?moved=1" ]; then
-            echo "::error::a page at shipyard.outright.io does not answer 301 to the same page of shipyard.outrightmental.com"
+          if [ "$seen" != "301 https://yard.outrightmental.com/?moved=1" ]; then
+            echo "::error::a page at shipyard.outright.io does not answer 301 to the same page of yard.outrightmental.com"
             exit 1
           fi

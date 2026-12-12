@@ -1,4 +1,4 @@
-# The console at https://shipyard.outrightmental.com: the static build in a private
+# The console at https://yard.outrightmental.com: the static build in a private
 # bucket behind CloudFront, the API proxied on the same origin (no CORS, the
 # bearer token forwarded), everything else the single-page app (a path with no
 # file extension is index.html, /auth/callback among them: it is where Outright

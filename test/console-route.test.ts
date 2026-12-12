@@ -12,7 +12,7 @@ import { runInNewContext } from "node:vm";
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const CONSOLE = "shipyard.outrightmental.com";
+const CONSOLE = "yard.outrightmental.com";
 const SERVICE = "shipyard.outright.io";
 
 interface Request {

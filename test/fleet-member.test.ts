@@ -776,12 +776,83 @@ test("installing the service writes it and starts it, and a dry run does neither
     const linux = installService({ home, platform: "linux", osHome: home, repoRoot: "/src/shipyard", nodePath: "/usr/bin/node", path: "/usr/bin", exec, launch });
     assert.deepEqual([linux.installed, linux.kind], [true, "systemd"]);
     assert.ok(ran.includes("systemctl --user enable shipyard-fleet.service"));
-    assert.ok(ran.includes("systemctl --user restart shipyard-fleet.service"));
+    assert.ok(ran.includes("systemctl --user restart --no-block shipyard-fleet.service"), "not waited on: it finishes its agents' work first");
 
     const unknown = installService({ home, platform: "aix", exec, launch });
     assert.deepEqual([unknown.installed, unknown.kind], [false, "manual"]);
     assert.match(unknown.hints[0]!, /fleet-runner\.mjs/);
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("installing the service again leaves a running member as it is, and one from another checkout is not moved unasked", () => {
+  const home = mkdtempSync(join(os.tmpdir(), "shipyard-service-again-"));
+  try {
+    const ran: string[] = [];
+    const launched: string[] = [];
+    let active = "inactive\n";
+    let macState = "running";
+    const exec = (command: string, args: string[]) => {
+      ran.push(`${command} ${args.join(" ")}`);
+      if (args.includes("is-active")) return active;
+      if (command === "tasklist") return `"powershell.exe","4242","Console","1","90,000 K"\n`;
+      if (command === "launchctl" && args[0] === "print") return `gui/501/com.outrightmental.shipyard-fleet = {\n\tstate = ${macState}\n}\n`;
+      return "";
+    };
+    const launch = (command: string, args: string[]) => { launched.push(`${command} ${args.join(" ")}`); };
+    const linux = { home, platform: "linux" as const, osHome: home, repoRoot: "/src/shipyard", nodePath: "/usr/bin/node", path: "/usr/bin", exec, launch };
+
+    // Installed from a desktop session, and running.
+    process.env["DISPLAY"] = ":0";
+    assert.equal(installService(linux).installed, true);
+    const unit = readFileSync(join(home, ".config", "systemd", "user", "shipyard-fleet.service"), "utf8");
+    active = "active\n";
+    ran.length = 0;
+    const again = installService(linux);
+    assert.deepEqual([again.installed, again.unchanged], [true, true]);
+    assert.ok(!ran.some((command) => command.includes("restart") || command.includes("daemon-reload")), "its work goes on");
+    assert.ok(ran.includes("loginctl enable-linger " + os.userInfo().username));
+
+    // Run again from a shell with no desktop: the session it was installed from is kept.
+    delete process.env["DISPLAY"];
+    ran.length = 0;
+    assert.equal(installService(linux).unchanged, true);
+    assert.equal(readFileSync(join(home, ".config", "systemd", "user", "shipyard-fleet.service"), "utf8"), unit);
+
+    // Run from another checkout: left as it is, unless moved.
+    const elsewhere = installService({ ...linux, repoRoot: "/src/other" });
+    assert.equal(elsewhere.installed, false);
+    assert.match(elsewhere.elsewhere ?? "", /shipyard-fleet\.service$/);
+    assert.match(elsewhere.hints[0]!, /--move-service/);
+    const moved = installService({ ...linux, repoRoot: "/src/other", move: true });
+    assert.equal(moved.installed, true);
+    assert.match(readFileSync(moved.files[0]!, "utf8"), /^WorkingDirectory=\/src\/other$/m);
+
+    // A Mac whose agent is loaded as it would be, and Windows whose script is running.
+    const mac = { home, platform: "darwin" as const, osHome: home, repoRoot: "/src/shipyard", nodePath: "/opt/node", path: "/usr/bin", exec, launch };
+    installService(mac);
+    ran.length = 0;
+    assert.equal(installService(mac).unchanged, true);
+    assert.ok(!ran.some((command) => command.startsWith("launchctl bootout")));
+    // Loaded, but stopped for good: started again.
+    macState = "not running";
+    ran.length = 0;
+    assert.equal(installService(mac).unchanged, undefined);
+    assert.ok(ran.some((command) => command.startsWith("launchctl bootstrap")));
+    // A checkout whose path is the start of the installed one's is another checkout.
+    assert.ok(installService({ ...mac, repoRoot: "/src/ship" }).elsewhere);
+    const windows = { home, platform: "win32" as const, repoRoot: "C:\\src\\shipyard", nodePath: "node.exe", exec, launch };
+    installService(windows);
+    writeFileSync(join(home, "service.pid"), "4242\n");
+    launched.length = 0;
+    ran.length = 0;
+    assert.equal(installService(windows).unchanged, true);
+    assert.deepEqual(launched, [], "not started a second time");
+    assert.ok(!ran.some((command) => command.startsWith("taskkill")));
+    assert.ok(installService({ ...windows, repoRoot: "C:\\src\\ship" }).elsewhere);
+  } finally {
+    delete process.env["DISPLAY"];
     rmSync(home, { recursive: true, force: true });
   }
 });

@@ -8,7 +8,7 @@ import { ApiError, errorLine, type Api } from "../src/dashboard/console/api.js";
 import type { Auth } from "../src/dashboard/console/auth.js";
 import { normalizeConfig } from "../src/dashboard/console/config.js";
 import { noticeCard, sumFleet } from "../src/dashboard/console/fleet-merge.js";
-import { enrollCommands, memberStanding, REPO_DRAG_TYPE, reposShown, ShipyardFleet } from "../src/dashboard/console/fleet-page.js";
+import { enrollCommands, machineSpecs, memberStanding, REPO_DRAG_TYPE, reposShown, ShipyardFleet } from "../src/dashboard/console/fleet-page.js";
 import { FleetStore } from "../src/dashboard/console/fleet-store.js";
 import {
   forgetKeptRepositories,
@@ -28,7 +28,7 @@ import { workViews } from "../src/dashboard/shared/work-view.js";
 import { dashboardReducer, DashboardStore, FAILURE_SHOW_MS, initialState, replayState } from "../src/dashboard/store/dashboard-store.js";
 import type { DashboardState, LifecyclePair } from "../src/dashboard/store/types.js";
 import { fleetNotices } from "../src/shared/notices.js";
-import { CENTRAL_MEMBER_ID, type ConsoleState, type FleetMember, type GitHubStatus, type SubscribedRepo } from "../src/shared/protocol.js";
+import { CENTRAL_MEMBER_ID, type ConsoleState, type FleetMember, type GitHubStatus, type HostInfo, type SubscribedRepo } from "../src/shared/protocol.js";
 import { isProcessKey, replayOp } from "../src/shared/replay-cache.js";
 import { systemReadingOf } from "../src/shared/system.js";
 import { click, findTemplate, findTemplates, flatten, makeEvent, paintField, stateWith, tokensPalette, triplet, type Template } from "./dashboard-helpers.js";
@@ -1204,6 +1204,26 @@ test("a member's standing is said in a word, by the platform's clock", () => {
   assert.equal(memberStanding({ ...on, commit: "abc1234" }, null, NOW).word, "online");
   const wrong = memberStanding({ ...on, notes: [{ code: "CLAUDE_AUTH", message: "log in", at: at() }] }, release, NOW);
   assert.deepEqual([wrong.word, wrong.tone, wrong.detail], ["needs attention", "down", "log in"]);
+});
+
+test("a member's machine is said with its total memory, beside its other fixed specs", () => {
+  const host: HostInfo = { hostname: "atlas.local", platform: "linux", arch: "x64", osRelease: "6.8.0", node: "24.22.3", cpus: 4, totalMemoryMb: 16_384 };
+  assert.equal(machineSpecs(host), "linux · x64 · 4 cpus · 16 GB · node 24.22.3");
+  assert.equal(machineSpecs({ ...host, totalMemoryMb: 36_864 }), "linux · x64 · 4 cpus · 36 GB · node 24.22.3");
+  assert.equal(machineSpecs({ ...host, totalMemoryMb: 15_872 }), "linux · x64 · 4 cpus · 15.5 GB · node 24.22.3");
+  assert.equal(machineSpecs({ ...host, totalMemoryMb: 512 }), "linux · x64 · 4 cpus · 512 MB · node 24.22.3");
+  // A host that said nothing usable about its memory is left out of that segment, as with the others.
+  for (const totalMemoryMb of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, undefined as unknown as number]) {
+    assert.equal(machineSpecs({ ...host, totalMemoryMb }), "linux · x64 · 4 cpus · node 24.22.3", `memory of ${totalMemoryMb}`);
+  }
+  assert.equal(machineSpecs({ ...host, cpus: 0, node: "" }), "linux · x64 · 16 GB");
+
+  // And on the Fleet page, in the member card's Machine row.
+  const { page, card } = fleetPage();
+  const view = (page as unknown as { _view: { members: FleetMember[] } })._view;
+  view.members = view.members.map((m) => (m.id === "m_a" ? { ...m, host } : m));
+  assert.match(flatten(card("atlas")), /<dt>Machine<\/dt>[\s\S]*atlas\.local[\s\S]*linux · x64 · 4 cpus · 16 GB · node 24\.22\.3/);
+  assert.match(flatten(card("borealis")), /<dt>Machine<\/dt>[\s\S]*not said yet/, "a member that has not said its machine says so");
 });
 
 // ── Re-assigning by drag and drop ───────────────────────────────────────────

@@ -185,6 +185,8 @@ export interface FleetCrew {
   system: SystemReading | null;
   /** The hold parking its pool, or null. */
   hold: WorkHold | null;
+  /** The latest reading of the free space where it keeps its checkouts, or null before the first. */
+  disk: DiskSpace | null;
   /** Its process is finishing what is in flight and stopping — to update itself, usually. */
   stopping: boolean;
   /** Why it is stopping; null when no reason was given (e.g. operator pressed Ctrl-C). */
@@ -214,7 +216,8 @@ export interface FleetNoticeCard {
   repo: string;
   facts: string[];
   line: string;
-  /** Where its button goes: a page of the console, or a page on GitHub. */
+  /** Where its button goes: a page of the console (`fleet`, or one place on
+   *  it: `fleet?member=m_1`), or a page on GitHub. */
   action: { label: string; hint: string; page?: string; href?: string } | null;
 }
 

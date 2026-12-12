@@ -18,11 +18,11 @@ import {
   type KeptRepositories,
 } from "../src/dashboard/console/kept-repositories.js";
 import { AvailableList, hasEngineOverride, repoRows, ShipyardRepos, withoutEngineOverrides } from "../src/dashboard/console/repos-page.js";
-import { noticeCounts, pageOf } from "../src/dashboard/console/shipyard-app.js";
+import { memberOf, noticeCounts, pageOf } from "../src/dashboard/console/shipyard-app.js";
 import { EFFORTS, withEngineDefault } from "../src/dashboard/console/engine-fields.js";
 import { hitTest, layoutField, type HeaderNode } from "../src/dashboard/field/layout.js";
 import { fieldModel } from "../src/dashboard/field/model.js";
-import { buildInbox, inspect } from "../src/dashboard/shared/inbox.js";
+import { buildInbox, inspect, memberPage } from "../src/dashboard/shared/inbox.js";
 import { formatUptime, systemView, worstTone } from "../src/dashboard/shared/system-view.js";
 import { workViews } from "../src/dashboard/shared/work-view.js";
 import { dashboardReducer, DashboardStore, FAILURE_SHOW_MS, initialState, replayState } from "../src/dashboard/store/dashboard-store.js";
@@ -378,12 +378,67 @@ test("every notice becomes a card that says what is wrong and what it stops", ()
     github: GITHUB,
   }, NOW);
   const cards = notices.map((notice) => noticeCard(notice, NOW));
+  // The member is named where a reader looks, whatever it is that is wrong with it.
   assert.deepEqual(cards.map((card) => [card.eyebrow, card.title, card.accent]), [
     ["Fleet member offline", "atlas", "alarm"],
-    ["borealis", "its Claude login has lapsed: run claude login", "alarm"],
+    ["Fleet member needs attention", "borealis", "alarm"],
   ]);
   assert.match(cards[0]!.line, /has not connected since it was enrolled/);
   assert.deepEqual(cards[0]!.facts, ["acme/a"]);
+  assert.match(cards[1]!.line, /^its Claude login has lapsed: run claude login — said by borealis itself/);
+  // And its button goes to that member, not to the Fleet page as a whole.
+  assert.deepEqual(cards.map((card) => card.action), [
+    { label: "See atlas", hint: "Go to atlas on the Fleet page", page: "fleet?member=m_a" },
+    { label: "See borealis", hint: "Go to borealis on the Fleet page", page: "fleet?member=m_b" },
+  ]);
+});
+
+test("a member's disk too full for new work is a card naming that member, whose button goes to it", () => {
+  const low = (free: number) => stamped("disk-space", { path: "/home/nck/.shipyard/checkouts", freeBytes: free * GB, minFreeBytes: 10 * GB, low: free < 10 });
+  const states = new Map([
+    ["m_a", dashboardReducer(memberState("acme/widgets", 2), low(40))],
+    ["m_b", dashboardReducer(memberState("acme/gadgets", 3), low(4))],
+  ]);
+  const { sum } = twoMembers({ states });
+  // Not one disk for the whole fleet: each member's is its own.
+  assert.equal(sum.disk, null);
+  assert.deepEqual(sum.fleet?.map((crew) => [crew.name, crew.disk?.low]), [["atlas", false], ["borealis", true]]);
+
+  const cards = buildInbox({
+    works: workViews(sum, NOW), failures: [], keepAwake: "awake", disk: sum.disk, crews: sum.fleet, notices: sum.notices,
+    dismissed: new Set(), arrivals: new Map(), nowMs: NOW, failureShowMs: FAILURE_SHOW_MS,
+  });
+  assert.deepEqual(cards.map((card) => [card.id, card.source, card.eyebrow, card.title]), [
+    ["disk:m_b", "disk", "Disk almost full", "borealis"],
+  ]);
+  const [card] = cards;
+  assert.deepEqual(card!.facts, ["4 GB free", "needs 10 GB", "/home/nck/.shipyard/checkouts"]);
+  assert.match(card!.line!.text, /new work is on hold on borealis/);
+  assert.deepEqual(card!.action, { type: "navigate", page: "fleet?member=m_b", label: "See borealis", hint: "Go to borealis on the Fleet page" });
+
+  // The button hands the console the member to go to.
+  const inbox = new ShipyardInbox();
+  Object.assign(inbox, { cards, multiProject: true, open: true });
+  const heard: string[] = [];
+  inbox.addEventListener("inbox-navigate", (event) => heard.push((event as CustomEvent<string>).detail));
+  click(findTemplate(inbox.render(), 'class="inbox-action open navigate"'));
+  assert.deepEqual(heard, ["fleet?member=m_b"]);
+
+  // Two members short of space are two cards; one that is not there is said to be offline instead.
+  const both = twoMembers({ states: new Map([
+    ["m_a", dashboardReducer(memberState("acme/widgets", 2), low(2))],
+    ["m_b", dashboardReducer(memberState("acme/gadgets", 3), low(4))],
+  ]) }).sum;
+  const ids = (s: DashboardState) => buildInbox({
+    works: workViews(s, NOW), failures: [], keepAwake: "awake", disk: s.disk, crews: s.fleet, notices: s.notices,
+    dismissed: new Set(), arrivals: new Map(), nowMs: NOW, failureShowMs: FAILURE_SHOW_MS,
+  }).map((c) => c.id);
+  assert.deepEqual(ids(both), ["disk:m_a", "disk:m_b"]);
+  const away = twoMembers({
+    borealis: { lastSeenAt: at(-20 * 60_000), connected: false },
+    states: new Map([["m_b", dashboardReducer(memberState("acme/gadgets", 3), low(4))]]),
+  }).sum;
+  assert.deepEqual(ids(away), ["fleet:member-offline:m_b"]);
 });
 
 // ── A fleet member's own screen ──────────────────────────────────────────────
@@ -690,6 +745,16 @@ test("an address names a page, and anything else is the dashboard", () => {
   assert.equal(pageOf("#/nonsense"), "dashboard");
   // Anything that is not a console route is the dashboard.
   assert.equal(pageOf("#state=abc"), "dashboard");
+});
+
+test("an address can point at one fleet member, which is where a card about it goes", () => {
+  assert.equal(memberPage("m_a"), "fleet?member=m_a");
+  assert.equal(pageOf(`#/${memberPage("m_a")}`), "fleet");
+  assert.equal(memberOf(`#/${memberPage("m_a")}`), "m_a");
+  assert.equal(memberOf(`#/${memberPage("m a&b")}`), "m a&b");
+  assert.equal(memberOf("#/fleet"), null);
+  assert.equal(memberOf("#/fleet?member="), null);
+  assert.equal(memberOf(""), null);
 });
 
 test("the menu counts each notice on the page where it is put right", () => {
@@ -1144,7 +1209,7 @@ test("a member's standing is said in a word, by the platform's clock", () => {
 // ── Re-assigning by drag and drop ───────────────────────────────────────────
 
 /** The Fleet page drawn from a fleet that has been read, without a browser, with a platform that answers as `answer` says. */
-function fleetPage(answer: (path: string, body: unknown) => Promise<unknown> = async () => ({})) {
+function fleetPage(answer: (path: string, body: unknown) => Promise<unknown> = async () => ({}), fleet: DashboardState["fleet"] = null) {
   const page = new ShipyardFleet();
   const puts: Array<[string, unknown]> = [];
   let refreshed = 0;
@@ -1154,7 +1219,7 @@ function fleetPage(answer: (path: string, body: unknown) => Promise<unknown> = a
   const store = {
     refresh: async () => { refreshed += 1; },
     now: () => NOW,
-    getState: () => ({ fleet: null }),
+    getState: () => ({ fleet }),
   } as unknown as FleetStore;
   Object.assign(page, {
     api, store,
@@ -1191,6 +1256,26 @@ function fire(template: Template | undefined, on: string, event: ReturnType<type
   return event;
 }
 
+
+test("the member a card sent the operator to is picked out on the Fleet page, saying what to put right", () => {
+  const states = new Map([
+    ["m_b", dashboardReducer(memberState("acme/gadgets", 3), stamped("disk-space", { path: "/srv/checkouts", freeBytes: 4 * GB, minFreeBytes: 10 * GB, low: true }))],
+  ]);
+  const { sum } = twoMembers({ states });
+  const { page, card } = fleetPage(undefined, sum.fleet);
+  const marked = () => ["atlas", "borealis", "cirrus"].filter((name) => flatten(card(name)).includes("is-focus"));
+
+  assert.deepEqual(marked(), [], "nothing picked out on arriving at the page from its menu");
+  Object.assign(page, { member: "m_b" });
+  assert.deepEqual(marked(), ["borealis"]);
+  assert.ok(flatten(card("borealis")).includes('data-member="m_b"'), "the card can be found to be brought into view");
+  assert.ok(flatten(card("borealis")).includes('aria-current="true"'));
+
+  const said = flatten(card("borealis"));
+  assert.match(said, /Disk almost full: 4 GB free where it keeps its checkouts \(<code>\/srv\/checkouts<\/code>\)/);
+  assert.match(said, /free some space there and it resumes by itself/);
+  assert.ok(!flatten(card("atlas")).includes("Disk almost full"), "only the member whose disk it is");
+});
 
 test("a member's repository is a draggable link to GitHub, and every card is a place to drop one", () => {
   const { page, chip, card } = fleetPage();

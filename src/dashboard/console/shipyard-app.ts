@@ -30,6 +30,13 @@ export function pageOf(hash: string): Page {
   return PAGES.some((page) => page.id === name) ? name as Page : 'dashboard';
 }
 
+/** The fleet member an address points at (`#/fleet?member=m_1`), or null. */
+export function memberOf(hash: string): string | null {
+  const query = hash.split('?')[1];
+  if (query === undefined) return null;
+  return new URLSearchParams(query).get('member') || null;
+}
+
 /** How many notices each page's item in the menu counts: where each is put right. */
 export function noticeCounts(notices: readonly FleetNotice[]): Record<Page, number> {
   const counts: Record<Page, number> = { dashboard: 0, fleet: 0, repositories: 0, settings: 0 };
@@ -65,6 +72,7 @@ export class ShipyardApp extends LitElement {
     notice: { attribute: false },
     _view: { state: true },
     _page: { state: true },
+    _member: { state: true },
     _collapsed: { state: true },
   };
 
@@ -76,10 +84,15 @@ export class ShipyardApp extends LitElement {
 
   private _view: ConsoleView | null = null;
   private _page: Page = pageOf(typeof location === 'undefined' ? '' : location.hash);
+  /** The fleet member the address points at, for the Fleet page to bring into view. */
+  private _member: string | null = memberOf(typeof location === 'undefined' ? '' : location.hash);
   private _collapsed = readCollapsed();
   private _unsub: (() => void) | null = null;
 
-  private readonly _onHashChange = () => { this._page = pageOf(location.hash); };
+  private readonly _onHashChange = () => {
+    this._page = pageOf(location.hash);
+    this._member = memberOf(location.hash);
+  };
 
   protected override createRenderRoot() { return this; }
 
@@ -100,8 +113,23 @@ export class ShipyardApp extends LitElement {
   }
 
   private _go(page: Page) {
-    if (pageOf(location.hash) !== page) location.hash = `#/${page === 'dashboard' ? '' : page}`;
+    if (pageOf(location.hash) !== page || memberOf(location.hash) !== null) location.hash = `#/${page === 'dashboard' ? '' : page}`;
     this._page = page;
+    this._member = null;
+  }
+
+  /** Where an inbox card's button goes: a page, or one place on it (`fleet?member=m_1`). */
+  private _goTo(address: string) {
+    const hash = `#/${address}`;
+    const page = pageOf(hash);
+    const member = page === 'fleet' ? memberOf(hash) : null;
+    if (member === null) {
+      this._go(page);
+      return;
+    }
+    location.hash = `#/fleet?member=${encodeURIComponent(member)}`;
+    this._page = page;
+    this._member = member;
   }
 
   /** Signing out leaves nothing of the fleet in this browser. */
@@ -170,7 +198,7 @@ export class ShipyardApp extends LitElement {
     }
     switch (this._page) {
       case 'fleet':
-        return html`<shipyard-fleet class="console-page" .store=${this.store} .api=${this.api}></shipyard-fleet>`;
+        return html`<shipyard-fleet class="console-page" .store=${this.store} .api=${this.api} .member=${this._member}></shipyard-fleet>`;
       case 'repositories':
         return html`<shipyard-repos class="console-page" .store=${this.store} .api=${this.api}></shipyard-repos>`;
       case 'settings':
@@ -186,7 +214,7 @@ export class ShipyardApp extends LitElement {
     return html`
       <div
         class="console${this._collapsed ? ' is-collapsed' : ''}"
-        @dashboard-navigate=${(event: CustomEvent<string>) => this._go(pageOf(`#/${event.detail}`))}
+        @dashboard-navigate=${(event: CustomEvent<string>) => this._goTo(event.detail)}
       >
         ${this._sidebar(view)}
         <main class="console-main">

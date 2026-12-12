@@ -7,7 +7,9 @@ import { join } from "node:path";
 
 import {
   type CheckoutState,
+  describeRemovalOutcome,
   DiskSpaceHold,
+  findUnassignedProjects,
   inspectProjectCheckouts,
   isHeadReachable,
   openWorkFromSnapshot,
@@ -35,6 +37,7 @@ function checkout(overrides: Partial<CheckoutState> & { name: string }): Checkou
     sizeBytes: 0,
     headReachable: true,
     retentionMs: 24 * HOUR,
+    assigned: true,
     ...overrides,
   };
 }
@@ -151,6 +154,29 @@ test("disk pressure that even evicting everything cannot relieve is reported as 
     nowMs: NOW,
   });
   assert.deepEqual(names(selection), [["issue-1", "disk-pressure"]]);
+  assert.equal(selection.stillLow, true);
+});
+
+test("a checkout of a repository no longer worked here goes once untouched for the retention period, and not for space before then", () => {
+  const gone = { assigned: false, open: undefined };
+  const selection = selectCheckoutsToReap({
+    checkouts: [
+      checkout({ name: "issue-1", ...gone, lastUsedMs: NOW - 25 * HOUR, sizeBytes: 1 * GB }),
+      // Recently used: a second Shipyard process sharing the root may be working it.
+      checkout({ name: "issue-2", ...gone, lastUsedMs: NOW - 2 * HOUR, sizeBytes: 50 * GB }),
+      checkout({ name: "pr-3", ...gone, claimed: true, lastUsedMs: NOW - 100 * HOUR }),
+      checkout({ name: "pr-4", ...gone, headReachable: false, lastUsedMs: NOW - 100 * HOUR }),
+      checkout({ name: "pr-5", lastUsedMs: NOW - 3 * HOUR, sizeBytes: 3 * GB }),
+    ],
+    freeBytes: 1 * GB,
+    minFreeBytes: 10 * GB,
+    nowMs: NOW,
+  });
+  assert.deepEqual(names(selection), [["issue-1", "unassigned"], ["pr-5", "disk-pressure"]]);
+  assert.deepEqual(
+    selection.kept.map((k) => [k.checkout.name, k.reason]),
+    [["pr-3", "claimed"], ["pr-4", "unreachable-head"]],
+  );
   assert.equal(selection.stillLow, true);
 });
 
@@ -389,4 +415,123 @@ test("a worktree on a branch, or detached at a reachable commit, is reachable; o
   await assert.rejects(stat(onBranch));
   assert.equal(git(canonicalDir, "rev-parse", "--verify", "--quiet", "refs/heads/shipyard/issue-1") !== "", true);
   assert.equal(git(canonicalDir, "worktree", "list", "--porcelain").includes(onBranch), false);
+});
+
+// ── repositories no longer worked here ───────────────────────────────────────
+
+async function backdate(paths: readonly string[], ageMs: number): Promise<void> {
+  const then = new Date(Date.now() - ageMs);
+  for (const path of paths) await utimes(path, then, then);
+}
+
+test("every directory under the root that is no project's is a repository no longer worked here", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "shipyard-reaper-find-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const worked = await makeCheckoutDirs(root, []);
+  // The worked project's own directory, spelled as a filesystem that ignores case might give it back.
+  await mkdir(join(root, "ACME-Widgets"), { recursive: true });
+  // A clone whose origin names its repository, and a directory with no clone at all.
+  const gadgets = join(root, "acme-gadgets", "_main");
+  await mkdir(gadgets, { recursive: true });
+  git(gadgets, "init", "-b", "main");
+  git(gadgets, "remote", "add", "origin", "git@github.com:Acme/Gadgets.git");
+  await mkdir(join(root, "acme-sprockets", "issue-1"), { recursive: true });
+  await writeFile(join(root, "stray.txt"), "not a project\n");
+
+  const found = await findUnassignedProjects({
+    checkoutRootDir: root,
+    projects: [{
+      repoKey: "acme/widgets",
+      canonicalDir: worked,
+      openWork: { issueNumbers: undefined, pullRequestNumbers: undefined },
+      retentionMs: HOUR,
+    }],
+    retentionMs: 24 * HOUR,
+  });
+  assert.deepEqual(
+    found.map((p) => [p.repoKey, p.canonicalDir, p.assigned, p.retentionMs, p.openWork.issueNumbers]),
+    [
+      ["Acme/Gadgets", gadgets, false, 24 * HOUR, undefined],
+      ["acme-sprockets", join(root, "acme-sprockets", "_main"), false, 24 * HOUR, undefined],
+    ],
+  );
+  assert.deepEqual(await findUnassignedProjects({ checkoutRootDir: join(root, "missing"), projects: [], retentionMs: HOUR }), []);
+});
+
+test("the checkouts of a repository no longer worked here are removed once unused for the retention period, and its clone and branches are kept", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "shipyard-reaper-unassigned-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, "checkouts");
+
+  // A repository this member worked once, cloned as Shipyard clones one.
+  const origin = join(base, "origin", "acme", "gadgets.git");
+  await mkdir(origin, { recursive: true });
+  git(origin, "init", "--bare", "-b", "main");
+  const seed = join(base, "seed");
+  await mkdir(seed);
+  git(seed, "init", "-b", "main");
+  git(seed, "config", "user.name", "Test");
+  git(seed, "config", "user.email", "test@example.com");
+  await writeFile(join(seed, "README.md"), "# gadgets\n");
+  git(seed, "add", "README.md");
+  git(seed, "commit", "-m", "initial");
+  git(seed, "push", origin, "main");
+  const projectDir = join(root, "acme-gadgets");
+  const canonical = join(projectDir, "_main");
+  await mkdir(projectDir, { recursive: true });
+  git(projectDir, "clone", origin, canonical);
+  git(canonical, "config", "user.name", "Test");
+  git(canonical, "config", "user.email", "test@example.com");
+  for (const name of ["issue-7", "pr-8", "issue-9"]) {
+    git(canonical, "worktree", "add", "-b", `shipyard/${name}`, join(projectDir, name), "main");
+  }
+  // A commit that only the branch of the checkout about to go holds.
+  await writeFile(join(projectDir, "issue-7", "work.txt"), "unpushed\n");
+  git(join(projectDir, "issue-7"), "add", "work.txt");
+  git(join(projectDir, "issue-7"), "commit", "-m", "work not yet pushed");
+  const unpushed = git(join(projectDir, "issue-7"), "rev-parse", "HEAD");
+  for (const name of ["issue-7", "issue-9"]) {
+    const admin = join(canonical, ".git", "worktrees", name);
+    await backdate([join(projectDir, name), join(admin, "index"), join(admin, "HEAD"), join(admin, "logs", "HEAD")], 48 * HOUR);
+  }
+
+  // The repository worked now, with an open issue's checkout.
+  const widgets = await makeCheckoutDirs(root, ["issue-1"]);
+  const project = {
+    repoKey: "acme/widgets",
+    canonicalDir: widgets,
+    openWork: { issueNumbers: new Set([1]), pullRequestNumbers: new Set<number>() },
+    retentionMs: 24 * HOUR,
+  };
+  const options = {
+    projects: [project],
+    checkoutRootDir: root,
+    minFreeBytes: 10 * GB,
+    // An engine still finishing issue 9 since the repository was assigned away holds its claim.
+    claimedActions: new Set([issueClaimKey("acme/gadgets", 9)]),
+    reservations: new Set<string>(),
+    dryRun: false,
+    readFreeBytes: async () => 100 * GB,
+    measureBytes: async () => 1024,
+  };
+
+  // Not asked to look beyond the projects, the reaper does not.
+  const before = await runCheckoutReaper(options);
+  assert.equal(before.checkoutCount, 1);
+  assert.deepEqual(before.outcomes, []);
+
+  const nowMs = Date.now();
+  const report = await runCheckoutReaper({ ...options, unassignedRetentionMs: 24 * HOUR, nowMs });
+  assert.equal(report.checkoutCount, 4);
+  assert.deepEqual(
+    report.outcomes.map((o) => [o.checkout.repoKey, o.checkout.name, o.reason, o.status]),
+    [["acme/gadgets", "issue-7", "unassigned", "removed"]],
+  );
+  assert.match(describeRemovalOutcome(report.outcomes[0]!, nowMs), /^removed checkout acme\/gadgets issue-7 — its repository is no longer worked here, and it has been unused for 2d \(keeps 24h\)/);
+  await assert.rejects(stat(join(projectDir, "issue-7")));
+  for (const kept of [join(projectDir, "pr-8"), join(projectDir, "issue-9"), canonical, join(root, "acme-widgets", "issue-1")]) {
+    assert.equal((await stat(kept)).isDirectory(), true, `${kept} is kept`);
+  }
+  assert.equal(git(canonical, "rev-parse", "refs/heads/shipyard/issue-7"), unpushed);
+  assert.equal(git(canonical, "worktree", "list", "--porcelain").includes(join(projectDir, "issue-7")), false);
 });

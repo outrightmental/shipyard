@@ -126,7 +126,7 @@ A fleet member is Shipyard's engine pool with its orders coming from the platfor
 | Its enrollment and token | `~/.shipyard/` (`SHIPYARD_HOME`) |
 | Its log | `~/.shipyard/fleet.log` (Linux: `journalctl --user -u shipyard-fleet -f`) |
 | Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard (**Settings → Engine defaults**, and each repository's own settings), and a key for them in this file is ignored with a line in the member's log. |
-| Its checkouts and scratch | `~/.shipyard/checkouts` and `~/.shipyard/tmp`, whatever `SHIPYARD_HOME` says. A machine that kept them in the engine's old home directory, `~/.yoke/`, has them moved there the first time it starts. |
+| Its checkouts and scratch | `~/.shipyard/checkouts` and `~/.shipyard/tmp`, whatever `SHIPYARD_HOME` says. A machine that kept them in the engine's old home directory, `~/.yoke/`, has them moved there the first time it starts. The checkouts of a repository assigned away from the member, and of one it worked before it was enrolled, are removed once they have sat unused for a day (`checkout_retention_hours`); its clone of the repository, with its branches, is kept. |
 | Run it by hand | `npm run fleet` |
 | Enroll it again | `npm run enroll -- --code <a new code>`: it stays the member it was, with its name and its repositories |
 | Retire it | **Fleet → Retire**. Its token stops working at once and the machine stops. |

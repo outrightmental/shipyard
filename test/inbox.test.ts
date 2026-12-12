@@ -139,6 +139,26 @@ test("review: a PR Shipyard has asked a person to review on GitHub has a card th
   assert.deepEqual(cards[0]?.links, [{ label: "Issue #1", href: "https://github.com/o/a/issues/1" }], "the button is the link to the PR");
 });
 
+test("review: a PR whose failing checks Shipyard has stopped trying to fix has a card that opens it", () => {
+  const state = stateWith([
+    ready(1, 10, { checksNeedPerson: true }, { checksStatus: "failure" }),
+    ready(2, 20, {}, { checksStatus: "failure" }),
+    ready(3, 30, { checksNeedPerson: true, disabled: true }, { checksStatus: "failure" }),
+    // Its checks have since passed: nothing for a person to do.
+    ready(4, 40, { checksNeedPerson: true }, { checksStatus: "success" }),
+  ]);
+  const cards = buildInbox(inputFor(state)).filter((card) => card.source === "review");
+
+  assert.deepEqual(cards.map((card) => card.id), ["checks:o/a#1"]);
+  assert.equal(cards[0]?.eyebrow, "Its checks need you");
+  assert.match(cards[0]?.line?.text ?? "", /found nothing in the code to change/);
+  assert.deepEqual(cards[0]?.action?.type === "open" && { href: cards[0].action.href, label: cards[0].action.label }, {
+    href: "https://github.com/o/a/pull/10",
+    label: "Open PR #10",
+  });
+  assert.match(cards[0]?.action?.type === "open" ? cards[0].action.hint : "", /new commit or the PR a comment/);
+});
+
 test("keep-awake: only a loop the browser refused to start is something to tap", () => {
   const state = stateWith([]);
   assert.deepEqual(buildInbox(inputFor(state, { keepAwake: "awake" })), []);

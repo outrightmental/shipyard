@@ -34,6 +34,8 @@ interface Harness {
   capturedUserComments: Array<Array<{ author: string; body: string; createdAt: string }>>;
   /** Comment ids Shipyard persisted via recordPostedCommentId, keyed by PR. */
   postedCommentIds: Map<number, number[]>;
+  /** Last-read comment markers Shipyard set, keyed by PR. */
+  lastReadCommentAt: Map<number, string>;
   gitHubClient: ActionGitHubClient;
   sessionStore: ActionSessionStore;
   claudeAgentClient: ActionClaudeAgentClient;
@@ -114,6 +116,7 @@ function createHarness(input: {
   const sessions: SessionInput[] = [];
   const capturedUserComments: Array<Array<{ author: string; body: string; createdAt: string }>> = [];
   const postedCommentIds = new Map<number, number[]>();
+  const lastReadCommentAt = new Map<number, string>();
   let nextCommentId = 1000;
   const newPullRequest: { number: number; headSha: string; created: boolean } = {
     ...input.newPullRequest,
@@ -209,6 +212,9 @@ function createHarness(input: {
       const existing = postedCommentIds.get(pullRequestNumber) ?? [];
       postedCommentIds.set(pullRequestNumber, [...existing, commentId]);
     },
+    async setLastReadCommentAt(pullRequestNumber: number, createdAt: string): Promise<void> {
+      lastReadCommentAt.set(pullRequestNumber, createdAt);
+    },
   };
 
   const claudeAgentClient: ActionClaudeAgentClient = {
@@ -257,6 +263,7 @@ function createHarness(input: {
     sessions,
     capturedUserComments,
     postedCommentIds,
+    lastReadCommentAt,
     gitHubClient,
     sessionStore,
     claudeAgentClient,
@@ -468,6 +475,41 @@ test("executeAction passes failing check logs to Claude", async () => {
       result: { pullRequestHeadSha: "sha-after-checks" },
     },
   ]);
+});
+
+test("executeAction address-failing-checks that pushes nothing records it and reads comments from its start", async () => {
+  // The fix ends on the commit it began on: the planner parks the PR, and a
+  // person's comment made after the try read the comments takes it up again.
+  const pullRequest = createPullRequest({
+    number: 13,
+    linkedIssueNumbers: [10],
+    checksStatus: "failure",
+    headSha: "sha-after-checks",
+  });
+  const harness = createHarness({ pullRequests: [pullRequest], failingCheckRuns: [{ name: "gate", logExcerpt: "needs a human" }] });
+
+  const before = new Date().toISOString();
+  const result = await run(harness, {
+    type: "address-failing-checks",
+    issueNumber: 10,
+    pullRequestNumber: 13,
+    pullRequestHeadSha: "sha-after-checks",
+  });
+
+  assert.deepEqual(result, { noCommitsPushed: true });
+  assert.deepEqual(harness.sessions[0]?.result, { pullRequestHeadSha: "sha-after-checks", noCommitsPushed: true });
+  assert.ok(harness.calls.some((c) => c.startsWith("post-comment:13:") && c.includes("will not try again on this commit")));
+  const marker = harness.lastReadCommentAt.get(13);
+  assert.ok(marker !== undefined && marker >= before, "the last-read marker is set to when the try read comments");
+});
+
+test("executeAction address-failing-checks that pushes a fix leaves the last-read marker alone", async () => {
+  const pullRequest = createPullRequest({ number: 13, linkedIssueNumbers: [10], checksStatus: "failure", headSha: "sha-13" });
+  const harness = createHarness({ pullRequests: [pullRequest] });
+
+  await run(harness, { type: "address-failing-checks", issueNumber: 10, pullRequestNumber: 13, pullRequestHeadSha: "sha-13" });
+
+  assert.equal(harness.lastReadCommentAt.has(13), false);
 });
 
 test("executeAction address-failing-checks on one PR never reaches another PR's CI", async () => {

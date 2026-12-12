@@ -234,6 +234,13 @@ export function workStatus(params: {
       : { text: 'base branch moved on — an engine rebases it, then merges', tone: 'progress', signal: null, brief: 'needs a rebase' };
   }
   if (activity === 'waiting-ci') return { text: 'checks running', tone: 'progress', signal: null };
+  // Shipyard's fix for its failing checks pushed nothing on this commit, and
+  // it does not try the same commit again: a person's to move.
+  if (pair.checksNeedPerson && pr.checksStatus === 'failure') {
+    return dark
+      ? { text: 'checks failing', tone: 'problem', signal: 'blocked' }
+      : { text: 'checks failing — Shipyard found nothing to change; it needs you', tone: 'problem', signal: 'blocked', brief: 'checks need you' };
+  }
   if (pair.prPhase === 'review') {
     if (pair.approval === 'awaiting-approval') {
       return pr.checksStatus === 'failure'
@@ -357,6 +364,8 @@ export function workGlyph(
   if (work.failure && !work.approval.line && work.pair.prPhase !== 'completed' && work.pair.prPhase !== 'inactive') {
     return 'failing';
   }
+  // Failing checks Shipyard has stopped trying to fix wait on a person.
+  if (work.pair.checksNeedPerson && work.checks === 'failure') return 'person';
   switch (work.activity) {
     case 'waiting-ci': return 'checks';
     case 'review': return 'eye';

@@ -16,8 +16,13 @@ output "identity" {
 }
 
 output "github_webhook_url" {
-  description = "The webhook the GitHub App delivers to (its secret is the app's own, kept in SSM)."
+  description = "Where a GitHub App connected from now on delivers its webhook (its secret is the app's own, kept in SSM). An app connected before 2026-12 delivers to the service host's, which still answers."
   value       = "https://${var.console_host}/hooks/github"
+}
+
+output "service_url" {
+  description = "The address every fleet member enrolled before 2026-12 and the GitHub App's webhook were given: the platform's paths answer there, and a page is sent to the console."
+  value       = "https://${var.service_host}"
 }
 
 output "table_name" {

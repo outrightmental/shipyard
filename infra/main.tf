@@ -62,7 +62,13 @@ provider "aws" {
 }
 
 variable "console_host" {
-  description = "The console's hostname, in the outright.io zone."
+  description = "Where a person opens the console, in the outrightmental.com zone. Outright Mental ID sends a sign-in back to this host and no other (https://<host>/auth/callback, registered there), and a machine enrolled from now on is given it as its platform's address. It was shipyard.outright.io until the move of 2026-12."
+  type        = string
+  default     = "shipyard.outrightmental.com"
+}
+
+variable "service_host" {
+  description = "The address everything that is not a person was given before 2026-12, in the outright.io zone: every fleet member enrolled until then (its fleet.json) and the GitHub App's webhook. The platform's paths answer on it as on the console host and are never redirected; a page asked for there is sent to the same page of the console host."
   type        = string
   default     = "shipyard.outright.io"
 }

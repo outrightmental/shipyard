@@ -5,7 +5,7 @@
 
 **A distributed agentic coding factory, centralized for the whole organization.**
 
-Shipyard is one control surface, at [shipyard.outright.io](https://shipyard.outright.io), that many machines hosting coding agents subscribe to. You write issues. A fleet of machines — each one a laptop or a server signed in to one Claude account — works them: implements each issue, opens a pull request, reviews its own diff, fixes what needs fixing, and merges. Shipyard is where you see all of it at once, decide what each machine works on, and make the few decisions that are yours to make.
+Shipyard is one control surface, at [shipyard.outrightmental.com](https://shipyard.outrightmental.com), that many machines hosting coding agents subscribe to. You write issues. A fleet of machines — each one a laptop or a server signed in to one Claude account — works them: implements each issue, opens a pull request, reviews its own diff, fixes what needs fixing, and merges. Shipyard is where you see all of it at once, decide what each machine works on, and make the few decisions that are yours to make.
 
 Underneath is [Shipyard's engine](design/ENGINE.md), which does all of this on one machine, for whoever is sitting at it, and is what every fleet member runs, unchanged in how it works an issue. The service around it is what was missing for more than one machine: somewhere central that knows the fleet, hands out the work, and adds every machine's dashboard up into one.
 
@@ -40,8 +40,8 @@ The menu down the left folds to its icons.
 ## How it fits together
 
 ```text
-        you ─────────────▶ shipyard.outright.io ◀──── GitHub (the Shipyard app)
-                            the console · the platform
+        you ─────────────▶ shipyard.outrightmental.com ◀──── GitHub (the Shipyard app)
+                               the console · the platform
                                  ▲          │
               every engine event │          │ assignments · decisions · the commit to run
                     (HTTPS, up)  │          ▼  (WebSocket, down)
@@ -69,7 +69,7 @@ Everything below happens once.
 
 ### 1. Sign in
 
-Open [shipyard.outright.io](https://shipyard.outright.io). You sign in with your Outright Mental ID, the studio's one account, at [id.outrightmental.com](https://id.outrightmental.com): the console sends you there and brings you back, and if you are already signed in there you never see a page. Shipyard has no passwords and no list of operators of its own. Whether an account may open Shipyard is granted at Outright Mental ID by an admin there, and an account without it is told so there and is not sent back.
+Open [shipyard.outrightmental.com](https://shipyard.outrightmental.com). You sign in with your Outright Mental ID, the studio's one account, at [id.outrightmental.com](https://id.outrightmental.com): the console sends you there and brings you back, and if you are already signed in there you never see a page. Shipyard has no passwords and no list of operators of its own. Whether an account may open Shipyard is granted at Outright Mental ID by an admin there, and an account without it is told so there and is not sent back.
 
 ### 2. Connect GitHub
 
@@ -141,7 +141,7 @@ The platform is serverless, and one Terraform root:
 
 | | |
 | --- | --- |
-| The console | a static build in S3 behind CloudFront at `shipyard.outright.io` |
+| The console | a static build in S3 behind CloudFront at `shipyard.outrightmental.com` (and at `shipyard.outright.io`, below) |
 | The platform | one Lambda, behind an HTTP API (the console, the fleet, GitHub's webhooks) and a WebSocket API at `ws.shipyard.outright.io` (the push channel) |
 | Its state | one DynamoDB table |
 | Sign-in | Outright Mental ID (`id.outrightmental.com`), by OpenID Connect: the console is its public client `shipyard`, and the API takes only access tokens issued for that client. Nothing of it is owned here. |
@@ -158,6 +158,17 @@ Three Terraform roots, all in the studio's shared state bucket:
 
 This repository is public, so nothing that identifies the account or an operator is in it: the deploy role's ARN is an Actions secret, masked in the workflow's log, and the account's id is read from the caller's identity rather than written down. The identity provider's address and the console's client id there are public by nature, and are written down (`infra/main.tf`, `infra/locals.tf`).
 
+### Its two names
+
+The console and the platform answer at `shipyard.outrightmental.com`, in the studio's zone, since 2026-12. Until then they were at `shipyard.outright.io`, and that name stays on the same distribution as the service host (`infra/main.tf`, `service_host`), because it is the address everything that is not a person was given: every fleet member enrolled before the move holds it in its `fleet.json`, and a GitHub App connected before it delivers its webhook there.
+
+| On `shipyard.outright.io` | |
+| --- | --- |
+| The platform's paths (`/api/…`, `/fleet/…`, `/enroll`, `/hooks/…`, `/healthz`) | answered as on the console's name, and never redirected: a redirect turns a POST into a GET, and a client drops its `Authorization` header when it is sent to another host |
+| A page | 301 to the same path and query on `shipyard.outrightmental.com` (`infra/functions/console-route.js`) |
+
+A machine enrolled from now on is given the new name as its platform's address. The push channel, `ws.shipyard.outright.io`, did not move. Outright Mental ID keeps the old name registered beside the new one for the client `shipyard`, so a console still open there can refresh and sign out; a console open across the move is reloaded and signs in again at the new name, since a session belongs to the address it was made at.
+
 ### How a person is signed in
 
 | | |
@@ -171,6 +182,8 @@ This repository is public, so nothing that identifies the account or an operator
 A fleet member is not a person and signs in to nothing: its enroll code, its own token, and GitHub's webhook signature are as they were.
 
 ### Moving sign-in to Outright Mental ID: the rollout order
+
+The console was at `shipyard.outright.io` then, and the steps name it as it was.
 
 This is done once, by the owner. There is no staging, and every merge to `main` is deployed and then pulled by every fleet member, so the switch is live the moment it merges. The change touches nothing a fleet member runs but one optional field of the shared protocol; members restart on the new commit as they do after any merge.
 

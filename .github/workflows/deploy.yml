@@ -95,13 +95,34 @@ jobs:
           TF_VAR_release_sha: ${{ github.sha }}
         run: terraform -chdir=infra apply -auto-approve
 
-      - name: The platform answers on this commit
+      # On the console's name, and on the name every fleet member enrolled
+      # before 2026-12 and the GitHub App's webhook were given (infra/main.tf,
+      # service_host): both are the one distribution, and neither may stop
+      # answering. A name the apply has just made can take a few minutes to
+      # resolve, so each is given two.
+      - name: The platform answers on this commit, on both its names
         run: |
-          for attempt in 1 2 3 4 5 6; do
-            body=$(curl -fsS https://shipyard.outright.io/healthz || true)
-            echo "$body"
-            if echo "$body" | grep -q "\"release\":\"$GITHUB_SHA\""; then exit 0; fi
-            sleep 10
+          for host in shipyard.outrightmental.com shipyard.outright.io; do
+            ok=
+            for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              body=$(curl -fsS "https://$host/healthz" || true)
+              echo "$host: $body"
+              if echo "$body" | grep -q "\"release\":\"$GITHUB_SHA\""; then ok=1; break; fi
+              sleep 10
+            done
+            if [ -z "$ok" ]; then
+              echo "::error::https://$host/healthz does not report $GITHUB_SHA"
+              exit 1
+            fi
           done
-          echo "::error::https://shipyard.outright.io/healthz does not report $GITHUB_SHA"
-          exit 1
+
+      # A page asked for on the old name lands on the same page of the console,
+      # with its query string; the platform's own paths there are never sent on.
+      - name: The old name sends a page on to the console
+        run: |
+          seen=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "https://shipyard.outright.io/?moved=1" || true)
+          echo "$seen"
+          if [ "$seen" != "301 https://shipyard.outrightmental.com/?moved=1" ]; then
+            echo "::error::a page at shipyard.outright.io does not answer 301 to the same page of shipyard.outrightmental.com"
+            exit 1
+          fi

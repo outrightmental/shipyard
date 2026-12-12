@@ -74,6 +74,12 @@ data "aws_route53_zone" "outright" {
   private_zone = false
 }
 
+# The studio's zone, where the console answers since 2026-12 (../main.tf, console_host).
+data "aws_route53_zone" "outrightmental" {
+  name         = "outrightmental.com."
+  private_zone = false
+}
+
 data "aws_iam_policy_document" "assume" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -184,6 +190,19 @@ data "aws_iam_policy_document" "deploy" {
       test     = "ForAllValues:StringLike"
       variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
       values   = ["shipyard.outright.io", "*.shipyard.outright.io"]
+    }
+  }
+  # The console's own records, in the studio's zone: that name and what is beneath it (the record that
+  # proves it to the certificate), and nothing else there. The zone is the studio site's
+  # (outrightmental/OutrightMental).
+  statement {
+    sid       = "ConsoleZoneRecords"
+    actions   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:GetHostedZone", "route53:ListTagsForResource"]
+    resources = [data.aws_route53_zone.outrightmental.arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+      values   = ["shipyard.outrightmental.com", "*.shipyard.outrightmental.com"]
     }
   }
   statement {

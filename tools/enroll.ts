@@ -2,7 +2,7 @@
 /**
  * Enroll this machine as a Shipyard fleet member (#4).
  *
- *   npm run enroll -- --code enr_<hex> [--platform https://shipyard.outright.io]
+ *   npm run enroll -- --code enr_<hex> [--platform https://shipyard.outrightmental.com]
  *                     [--name <machine name>] [--home ~/.shipyard] [--no-service] [--dry-run]
  *
  * The code comes from the console (Fleet, Enroll a machine): it lasts fifteen
@@ -42,7 +42,7 @@ const ok = (line: string): void => say(`  ok  ${line}`);
 const warn = (line: string): void => say(`  !!  ${line}`);
 
 const code = option("code") ?? process.env["SHIPYARD_ENROLL_CODE"] ?? null;
-const platformUrl = (option("platform") ?? process.env["SHIPYARD_PLATFORM_URL"] ?? "https://shipyard.outright.io").replace(/\/+$/, "");
+const platformUrl = (option("platform") ?? process.env["SHIPYARD_PLATFORM_URL"] ?? "https://shipyard.outrightmental.com").replace(/\/+$/, "");
 const home = option("home") ?? defaultHome();
 const name = option("name");
 const dryRun = flag("dry-run");

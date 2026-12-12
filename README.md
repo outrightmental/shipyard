@@ -131,7 +131,7 @@ A fleet member is Shipyard's engine pool with its orders coming from the platfor
 | Enroll it again | `npm run enroll -- --code <a new code>`: it stays the member it was, with its name and its repositories |
 | Retire it | **Fleet → Retire**. Its token stops working at once and the machine stops. |
 
-How many cylinders a member has — how many pieces of work it runs at once — is the member's own number. It is six to begin with and is set on the Fleet page, member by member; the machine does not set it. The member restarts between runs to take a new one.
+How many cylinders a member has — how many pieces of work it runs at once — is the member's own number. It is six to begin with and is set on the Fleet page, member by member; the machine does not set it. The member restarts between runs to take a new one. A member never runs more cylinders than its machine's memory holds: 1.5 GB each, after 2 GB for the system, so three on a machine with 8 GB. Its log says when it runs fewer than the Fleet page asks for. It also starts no new work while less memory is to be had than one more cylinder takes. Both follow the machine's own `memory_per_cylinder_gb`.
 
 ## How it is run
 

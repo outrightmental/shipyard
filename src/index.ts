@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 import {
@@ -66,6 +67,8 @@ import { FileSessionStore, migrateLegacySessionStore } from "./session-store.js"
 import { LOG_FILE_NAME, migrateLegacyState, STATE_DIR_NAME } from "./state-migration.js";
 import { DashboardServer } from "./dashboard-server.js";
 import { FleetMember, NOTE_CLAUDE, NotEnrolled, projectOf } from "./fleet/member.js";
+import { machineProbe } from "./fleet/system-monitor.js";
+import { describeCylinderCeiling, MemoryHold, resolveMemoryPerCylinderBytes } from "./memory-guard.js";
 import { RESTART_EXIT_CODE } from "./fleet/update.js";
 import type { GitHubTokenSource } from "./github-gateway.js";
 import type { MemberConfig } from "./shared/protocol.js";
@@ -724,6 +727,8 @@ interface CheckoutUpkeep {
   /** Shared with the planner — see `reserveUnclaimed`. */
   reservations: Set<string>;
   diskHold: DiskSpaceHold;
+  /** Holds new work while less memory is to be had than one more session takes. */
+  memoryHold: MemoryHold;
   dryRun: boolean;
 }
 
@@ -1197,6 +1202,38 @@ async function runEngine(
         continue;
       }
 
+      // ── Low-memory hold ────────────────────────────────────────────────────
+      // Less memory is to be had than one more Claude session takes: a run
+      // started now would push the machine into swap, and on to its
+      // out-of-memory killer, which takes what it pleases. Start none until a
+      // later look finds room. Work already under way carries on.
+      const memoryChange = await upkeep.memoryHold.check();
+      const lowMemory = upkeep.memoryHold.active;
+      if (memoryChange === "held" && lowMemory !== undefined) {
+        write(
+          `⏸ only ${formatBytes(lowMemory.availableBytes)} of memory to be had, less than one more Claude ` +
+            `session takes (${formatBytes(lowMemory.minAvailableBytes)}, memory_per_cylinder_gb) — no new work ` +
+            `will be started until there is more. Work under way carries on.`,
+        );
+      } else if (memoryChange === "released") {
+        write(`▶ enough memory to be had again — resuming work.`);
+      }
+      if (lowMemory !== undefined) {
+        const waitMs = Math.max(Math.min(globalCycleMinimumMs, 30_000), 5000);
+        emitter.emit("engine-idle", {
+          engineIndex,
+          reason: "low memory",
+          nextCycleAtMs: Date.now() + waitMs,
+        });
+        if (isOnceMode) {
+          write(`Engine ${engineIndex + 1}: shutdown — the machine is short of memory in --once mode.`);
+          emitter.emit("engine-shutdown", { engineIndex });
+          return;
+        }
+        await idleWait(waitMs);
+        continue;
+      }
+
       // Nothing is holding this engine back, so the hold (if there was one) is
       // over. Announced once for the pool, by whichever engine gets here first.
       exitHold();
@@ -1567,7 +1604,14 @@ async function main(): Promise<void> {
   }
 
   // ── Build one runtime context per configured project ──────────────────────
-  const globalMaxConcurrency = envConfig.max_concurrency ?? 3;
+  // Never more cylinders than the machine's memory holds (memory-guard.ts).
+  const memoryPerCylinderBytes = resolveMemoryPerCylinderBytes(envConfig);
+  const pool = describeCylinderCeiling({
+    requested: envConfig.max_concurrency ?? 3,
+    totalBytes: os.totalmem(),
+    perCylinderBytes: memoryPerCylinderBytes,
+  });
+  const globalMaxConcurrency = pool.cylinders;
   const globalCycleMinimumMs = Math.round((envConfig.cycle_minimum_seconds ?? 60) * 1000);
   // A fleet member's repositories change while it runs, so its dashboard
   // always says which repository a piece of work is in.
@@ -1696,6 +1740,7 @@ async function main(): Promise<void> {
   if (noBrowser) modeNotes.push("--no-browser");
   write(
     `cycle-minimum: ${formatDuration(globalCycleMinimumMs)} · pool: ${globalMaxConcurrency} cylinder(s)` +
+      (pool.note !== undefined ? ` (${pool.note})` : "") +
       (modeNotes.length > 0 ? ` · mode: ${modeNotes.join(", ")}` : ""),
   );
   const minFreeBytes = resolveMinFreeDiskBytes(envConfig);
@@ -1782,6 +1827,7 @@ async function main(): Promise<void> {
     lastPassAtMs: 0,
     reservations: new Set<string>(),
     diskHold: new DiskSpaceHold(),
+    memoryHold: new MemoryHold(() => machineProbe().availableMemory(), memoryPerCylinderBytes),
     dryRun,
   };
 

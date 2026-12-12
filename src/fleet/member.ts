@@ -42,7 +42,7 @@ const UPDATE_RETRY_MS = 10 * 60_000;
  */
 const MACHINE_KEYS = [
   "claude_timeout_seconds", "cycle_minimum_seconds", "checkout_retention_hours",
-  "min_free_disk_gb", "dashboard_port", "anthropic_usage_token", "github_api_base_url", "github_api_version",
+  "min_free_disk_gb", "memory_per_cylinder_gb", "dashboard_port", "anthropic_usage_token", "github_api_base_url", "github_api_version",
 ] as const;
 
 /** A machine's env.yaml as the member reads it: what it keeps, and what it leaves out because Shipyard sets it. */

@@ -96,6 +96,13 @@ export interface EnvConfig {
    * only: every project's checkouts share the one disk. 0 turns it off.
    */
   min_free_disk_gb?: number;
+  /**
+   * Memory, in GB, one cylinder's Claude session is taken to need at its
+   * height (default: 1.5). The pool is never larger than the machine's memory
+   * holds at this much each, after 2 GB for the system, and no new work starts
+   * while less than this is to be had. Global only. 0 turns both off.
+   */
+  memory_per_cylinder_gb?: number;
   /** Port for the single shared dashboard (default: 3000). */
   dashboard_port?: number;
   /** Title shown in the dashboard header. Defaults to "Outright Mental". */
@@ -167,6 +174,7 @@ export function loadEnvConfig(configPath?: string): EnvConfig {
   }
   assertNonNegativeNumber(filePath, "checkout_retention_hours", config.checkout_retention_hours);
   assertNonNegativeNumber(filePath, "min_free_disk_gb", config.min_free_disk_gb);
+  assertNonNegativeNumber(filePath, "memory_per_cylinder_gb", config.memory_per_cylinder_gb);
   assertPositiveNumber(filePath, "checks_timeout_minutes", config.checks_timeout_minutes);
   for (let i = 0; i < config.projects.length; i++) {
     const p = config.projects[i] as Record<string, unknown>;

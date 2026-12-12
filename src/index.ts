@@ -75,6 +75,7 @@ import type { MemberConfig } from "./shared/protocol.js";
 import { DashboardApprovals, decideApproval } from "./dashboard-approval.js";
 import { AnthropicUsageMonitor, USAGE_POLL_INTERVAL_MS } from "./anthropic-usage.js";
 import { resolveDashboardTitle } from "./dashboard-title.js";
+import { resolveDashboardFullscreen } from "./dashboard-browser.js";
 import { globalEventEmitter, EventEmitter } from "./event-emitter.js";
 import {
   broadcastRepositorySnapshot,
@@ -1538,6 +1539,12 @@ async function main(): Promise<void> {
   let fleetExitCode = 0;
 
   const envConfig = fleet ? fleet.envConfig() : loadEnvConfig();
+  // A fleet member's screen shows its dashboard and nothing else (#75).
+  const dashboardFullscreen = resolveDashboardFullscreen({
+    argv,
+    setting: envConfig.dashboard_fullscreen,
+    fleet: fleet !== null,
+  });
 
   // ── Validate Claude authentication before opening the browser ─────────────
   let authResult = await validateClaudeAuth();
@@ -1694,10 +1701,12 @@ async function main(): Promise<void> {
         // finds the new one by itself: a new window is opened only when, a few
         // seconds on, nothing has.
         setTimeout(() => {
-          if (dashboard.clientCount() === 0) void dashboard.openBrowser().catch(() => undefined);
+          if (dashboard.clientCount() === 0) {
+            void dashboard.openBrowser({ fullscreen: dashboardFullscreen }).catch(() => undefined);
+          }
         }, 8_000).unref();
       } else {
-        await dashboard.openBrowser();
+        await dashboard.openBrowser({ fullscreen: dashboardFullscreen });
       }
     }
     dashboardReady = true;
@@ -1738,6 +1747,7 @@ async function main(): Promise<void> {
   if (once) modeNotes.push("--once");
   if (dryRun) modeNotes.push("--dry-run");
   if (noBrowser) modeNotes.push("--no-browser");
+  else if (dashboardFullscreen) modeNotes.push("fullscreen dashboard");
   write(
     `cycle-minimum: ${formatDuration(globalCycleMinimumMs)} · pool: ${globalMaxConcurrency} cylinder(s)` +
       (pool.note !== undefined ? ` (${pool.note})` : "") +

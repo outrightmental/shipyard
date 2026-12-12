@@ -256,6 +256,17 @@ test("loadEnvConfig throws when anthropic_usage_token is not a string", async ()
   });
 });
 
+test("loadEnvConfig takes dashboard_fullscreen as true or false, and nothing else", async () => {
+  await withTempDir(async (dir) => {
+    for (const value of [true, false]) {
+      const filePath = await writeEnvYaml(dir, { ...minimalValidConfig, dashboard_fullscreen: value });
+      assert.equal(loadEnvConfig(filePath).dashboard_fullscreen, value);
+    }
+    const filePath = await writeEnvYaml(dir, { ...minimalValidConfig, dashboard_fullscreen: "yes please" });
+    assert.throws(() => loadEnvConfig(filePath), /"dashboard_fullscreen" must be true or false/);
+  });
+});
+
 test("resolveGitHubToken returns the default token (marked with default: true)", () => {
   const config: EnvConfig = {
     github_tokens: [

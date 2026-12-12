@@ -278,6 +278,8 @@ npm start -- --no-browser
 
 The Dashboard server still starts; the URL is printed to stdout so you can open it manually.
 
+To open it fullscreen instead, with no address bar, tabs or title bar (the browser's kiosk mode), pass `--fullscreen`, or set `dashboard_fullscreen: true`. A fleet member does this by default; `--windowed` or `dashboard_fullscreen: false` opens an ordinary window. Kiosk mode needs Google Chrome, Microsoft Edge, Chromium, Brave or Firefox, looked for in that order; with none of them installed, the default browser opens in an ordinary window and the log says why. The browser runs on a profile of its own, kept in `~/.shipyard/dashboard-browser` (`SHIPYARD_HOME`), so it opens fullscreen even when the same browser is already open on the desktop. To leave it, close the window: Alt+F4 on Windows and Linux, ⌘Q on macOS.
+
 **Graceful shutdown**: Press **Escape** (or **Ctrl+C** once) while the loop is running to let Shipyard finish any in-flight actions before exiting. From that moment no engine plans, claims, or starts a new action — GitHub-only maintenance still finishes. Press **Ctrl+C** a second time to exit immediately, discarding in-flight runs.
 
 ## Requirements
@@ -327,6 +329,7 @@ Classic PATs may need `repo`, `project` when using project mode, and `workflow` 
 | `claude_timeout_seconds` | `10800` (3 h) | How long one Claude run may take before it is killed. Size it to the scope of your issues — generation is server-side, so a large implementation takes the time it takes regardless of your machine. A run cut short is salvaged as an incomplete draft PR rather than discarded. |
 | `dashboard_port` | `3000` | HTTP port for the single shared Dashboard server. |
 | `dashboard_title` | `Outright Mental` | Title displayed in the Dashboard header. |
+| `dashboard_fullscreen` | `false` (`true` for a fleet member) | Open the Dashboard's browser fullscreen, with no window chrome (kiosk mode). `--fullscreen` and `--windowed` win over it. |
 | `anthropic_usage_token` | the Claude CLI's login | Optional. OAuth access token of the Claude account whose usage the Dashboard's usage gauge shows. Without it, Shipyard reads usage with the `claudeAiOauth.accessToken` the Claude CLI is logged in with (`~/.claude/.credentials.json`; on macOS, the Keychain item `Claude Code-credentials`), re-read on every poll so the CLI's own renewals are picked up; Shipyard never renews it itself. If the CLI has not run for long enough that its login has expired, the gauge holds its last reading until that window resets, then goes dark until the next `claude` run renews it. Set this to read a different account. It must be a Claude **login** token, which carries the `user:profile` scope needed to read usage: inference-only tokens from `claude setup-token` and Console API keys cannot read usage. Login tokens expire — if hovering the gauge says the token was rejected, copy in a fresh one. Sent only to `api.anthropic.com`, and never to the browser. |
 | `github_api_base_url` | `https://api.github.com` | GitHub REST API base URL, for GitHub Enterprise. |
 | `github_api_version` | `2022-11-28` | Value of the `X-GitHub-Api-Version` request header. |
@@ -361,6 +364,8 @@ These are the only command-line options; there are no positional arguments.
 | `--once` | Run a single iteration, then exit. |
 | `--dry-run` | Print the plan without executing any Claude or GitHub actions. |
 | `--no-browser` | Start the Dashboard server but do not auto-open a browser window. |
+| `--fullscreen` | Open the Dashboard's browser fullscreen, with no window chrome (kiosk mode). |
+| `--windowed` | Open the Dashboard's browser in an ordinary window, even as a fleet member. |
 
 Focus mode is a per-project setting, not a flag: set `focus_mode: true` on a project in `env.yaml` and Shipyard will pick up only issues labelled `focus` in that repository, plus the PRs that advance them.
 

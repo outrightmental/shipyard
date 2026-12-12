@@ -107,6 +107,12 @@ export interface EnvConfig {
   dashboard_port?: number;
   /** Title shown in the dashboard header. Defaults to "Outright Mental". */
   dashboard_title?: string;
+  /**
+   * Whether the browser Shipyard opens the dashboard in is fullscreen, with no
+   * address bar, tabs or title bar (kiosk mode). Default: yes for a fleet
+   * member, no otherwise. `--fullscreen` and `--windowed` win over it.
+   */
+  dashboard_fullscreen?: boolean;
   /** GitHub API base URL, for GitHub Enterprise (default: https://api.github.com). */
   github_api_base_url?: string;
   /** GitHub API version header (default: 2022-11-28). */
@@ -171,6 +177,13 @@ export function loadEnvConfig(configPath?: string): EnvConfig {
       `${filePath}: "claude_code_model" is no longer supported. ` +
         `Replace it with "claude_code_initial_model" and "claude_code_review_model".`,
     );
+  }
+  if (
+    config.dashboard_fullscreen !== undefined &&
+    config.dashboard_fullscreen !== null &&
+    typeof config.dashboard_fullscreen !== "boolean"
+  ) {
+    throw new Error(`${filePath}: "dashboard_fullscreen" must be true or false.`);
   }
   assertNonNegativeNumber(filePath, "checkout_retention_hours", config.checkout_retention_hours);
   assertNonNegativeNumber(filePath, "min_free_disk_gb", config.min_free_disk_gb);

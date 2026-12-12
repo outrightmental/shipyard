@@ -438,6 +438,54 @@ export function pullRequestNeedsRebase(
   return getLatestCompletedSession(sessions)?.phase === "rebase-needed";
 }
 
+/**
+ * Whether Shipyard has already tried to fix a PR's failing checks on the
+ * commit its branch is at now, and pushed nothing. A second try on the same
+ * commit ends the same way: checks that fail on something only a person can
+ * change — a gate on a human, a missing secret, a quota — once took a fleet
+ * member through thousands of identical runs in a week, each one pushing
+ * nothing. So the PR waits for a person instead. A new commit on its branch,
+ * a comment on it from a person, or checks that pass take it up again.
+ *
+ * `sessions` are the PR's relevant sessions. A session records whether it
+ * pushed nothing; one recorded before it did is known by having ended on the
+ * same commit as an earlier try.
+ */
+function checksFixWouldRepeat(
+  pullRequest: Pick<PullRequest, "headSha" | "hasNewCommentsSinceLastRead">,
+  sessions: readonly AgentSession[],
+): boolean {
+  if (pullRequest.hasNewCommentsSinceLastRead) return false;
+  const triesOnThisCommit = sessions.filter(
+    (session) =>
+      session.phase === "address-failing-checks" &&
+      session.status === "completed" &&
+      session.result?.pullRequestHeadSha === pullRequest.headSha,
+  );
+  return triesOnThisCommit.some((session) => session.result?.noCommitsPushed === true) || triesOnThisCommit.length >= 2;
+}
+
+/**
+ * Whether an open PR's checks are failing and wait on a person, because
+ * Shipyard's own fix for them on this commit pushed nothing
+ * (`checksFixWouldRepeat`). Mirrors the planner: no engine is on it, and a
+ * `manual` PR is a person's anyway, so it is never said of one.
+ */
+export function pullRequestChecksNeedPerson(
+  pullRequest: PullRequest,
+  snapshot: Pick<RepositorySnapshot, "agentSessions">,
+): boolean {
+  if (pullRequest.state !== "open" || isManualPullRequest(pullRequest)) return false;
+  if (pullRequest.checksStatus !== "failure" || pullRequest.hasMergeConflicts) return false;
+  const sessions = getRelevantSessions(
+    snapshot.agentSessions,
+    pullRequest.linkedIssueNumbers,
+    pullRequest.number,
+  );
+  if (sessions.some(isActiveSession)) return false;
+  return checksFixWouldRepeat(pullRequest, sessions);
+}
+
 /** Whether `sessions` (a PR's relevant sessions) hold a dashboard approval of it (#274). */
 function hasApproval(sessions: readonly AgentSession[]): boolean {
   return sessions.some((session) => session.phase === "approval" && session.status === "completed");
@@ -505,6 +553,9 @@ function planPullRequestAction(
   // still running; also block self-review after code-changing phases.
   const mergeGateAction = ((): OrchestratorAction | undefined | "proceed" => {
     if (pullRequest.checksStatus === "failure") {
+      // Shipyard's fix for these checks on this commit pushed nothing: the PR
+      // waits for a person, not for the same fix again.
+      if (checksFixWouldRepeat(pullRequest, relevantSessions)) return undefined;
       return withIssueNumber({
         type: "address-failing-checks",
         pullRequestNumber: pullRequest.number,

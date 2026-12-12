@@ -33,7 +33,7 @@ Shipyard is a force multiplier for a solo developer who wants to stay in the cre
 - **Picks up the next unblocked issue automatically**, so you never lose momentum between tasks.
 - **Implements, reviews, and merges in the background** while you focus on design, testing, and product direction.
 - **Resolves merge conflicts quietly** — when branches diverge, Shipyard asks Claude to rebase and fix the conflicts before continuing the review cycle, without you ever touching a rebase command.
-- **Fixes failing CI without being asked** — it reads the check logs and pushes a fix.
+- **Fixes failing CI without being asked** — it reads the check logs and pushes a fix. When it finds nothing to change, it does not try that commit again: the PR waits for you, until a new commit or a comment.
 - **Keeps the PR queue clean** — only finished, merged work accumulates; no half-baked draft PRs or stale branches.
 - **Respects your control** via the `manual` label — apply it to any issue or PR you want to keep under your direct hand.
 

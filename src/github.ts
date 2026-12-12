@@ -1943,7 +1943,8 @@ export async function loadSnapshot(
   }
 
   // For PRs whose latest completed session is `request-review` — or an
-  // `approval` still waiting on its merge — check for new human comments since
+  // `approval` still waiting on its merge, or a failing-checks try parked on
+  // the commit it ended on — check for new human comments since
   // the last-read timestamp. This drives the re-queue signal both in project
   // mode and for `review`-labelled work; in plain auto-merge mode no such
   // sessions exist, so the guard below skips every PR without extra API calls.
@@ -1953,12 +1954,23 @@ export async function loadSnapshot(
       const prSessions = agentSessions
         .filter((s) => s.pullRequestNumber === pr.number && s.status === "completed")
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-      const latestPhase = prSessions[0]?.phase;
-      if (latestPhase !== "request-review" && latestPhase !== "approval") {
+      const latest = prSessions[0];
+      // A failing-checks try that ended on the commit the branch is still at
+      // parks the PR (the planner's `checksFixWouldRepeat`) until a person
+      // comments.
+      const parkedOnChecks =
+        pr.checksStatus === "failure" &&
+        latest?.phase === "address-failing-checks" &&
+        latest.result?.pullRequestHeadSha === pr.headSha;
+      if (latest?.phase !== "request-review" && latest?.phase !== "approval" && !parkedOnChecks) {
         return pr;
       }
 
-      const lastReadAt = await sessionStore.getLastReadCommentAt(pr.number);
+      // A try that records pushing nothing set the marker when it began
+      // reading comments; one recorded before that is read from its end.
+      const markerAt = await sessionStore.getLastReadCommentAt(pr.number);
+      const lastReadAt =
+        parkedOnChecks && latest.result?.noCommitsPushed !== true ? latest.updatedAt : markerAt;
       if (!lastReadAt) {
         return pr;
       }

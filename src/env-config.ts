@@ -193,6 +193,12 @@ export function loadEnvConfig(configPath?: string): EnvConfig {
           `Every project's checkouts share one disk, so set "min_free_disk_gb" at the top level.`,
       );
     }
+    if ("memory_per_cylinder_gb" in p) {
+      throw new Error(
+        `${filePath}: "projects[${i}].memory_per_cylinder_gb" is not a per-project key. ` +
+          `Every project's cylinders share one machine's memory, so set "memory_per_cylinder_gb" at the top level.`,
+      );
+    }
     if (typeof p.github_repository !== "string" || !p.github_repository.trim()) {
       throw new Error(`${filePath}: "projects[${i}].github_repository" must be a non-empty string.`);
     }

@@ -254,12 +254,13 @@ test("Shipyard says what a member works on and which models it uses; the machine
       "claude_describe_model: claude-fable-5-2",
       "claude_timeout_seconds: 7200",
       "dashboard_port: 3100",
+      "memory_per_cylinder_gb: 2",
       "max_concurrency: 12",
       "github_tokens: [{ name: default, token: nope }]",
       "projects: [{ github_repository: acme/sneaky }]",
     ].join("\n"));
     const machine = machineSettings(home);
-    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100 }, "models, effort, the pool and repositories are left out");
+    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100, memory_per_cylinder_gb: 2 }, "models, effort, the pool and repositories are left out");
     assert.deepEqual(readMachineEnv(home).ignored, [
       "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
       "claude_describe_model", "max_concurrency", "github_tokens", "projects",
@@ -274,7 +275,7 @@ test("Shipyard says what a member works on and which models it uses; the machine
       engineDefaults: {}, github: { ready: true }, git: null, wsUrl: "",
     };
     assert.deepEqual(envConfigOf(config, machine), {
-      claude_timeout_seconds: 7200, dashboard_port: 3100,
+      claude_timeout_seconds: 7200, dashboard_port: 3100, memory_per_cylinder_gb: 2,
       max_concurrency: 5, dashboard_title: "atlas", github_tokens: [],
       projects: [
         { github_repository: "acme/widgets", max_concurrency: 2, focus_mode: true },

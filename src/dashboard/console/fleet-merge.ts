@@ -1,6 +1,7 @@
 import { fleetNotices, noticeId, type FleetNotice, type FleetView } from '../../shared/notices.js';
 import { CENTRAL_MEMBER_ID, memberOnline, type FleetMember } from '../../shared/protocol.js';
 import { formatDuration } from '../shared/format.js';
+import { memberPage } from '../shared/inbox.js';
 import { initialState } from '../store/dashboard-store.js';
 import type {
   ActionFailure,
@@ -78,7 +79,6 @@ export function sumFleet(input: FleetSum): DashboardState {
   const stream: EventLine[] = [];
   const feed: BroadcastEventData[] = [];
   let eventCount = 0;
-  let disk: DashboardState['disk'] = null;
 
   /** The parts of a member's state that add up the same whoever the member is. */
   const take = (state: DashboardState, offset: number, mine: (repo: string) => boolean): void => {
@@ -113,6 +113,7 @@ export function sumFleet(input: FleetSum): DashboardState {
       usage: state?.usage ?? null,
       system: state?.system ?? null,
       hold: state?.hold ?? null,
+      disk: state?.disk ?? null,
       stopping: state?.shutdownRequested ?? false,
       stoppingReason: state?.shutdownReason ?? null,
       stopped: state?.appShutdown ?? false,
@@ -132,7 +133,6 @@ export function sumFleet(input: FleetSum): DashboardState {
     const assigned = new Set(member.repos);
     // A member speaks for the repositories assigned to it, and no others.
     take(state, offset, (repo) => assigned.has(repo));
-    if (state.disk?.low && disk === null) disk = state.disk;
   }
 
   // The platform's own reading of the repositories that are no member's.
@@ -164,7 +164,8 @@ export function sumFleet(input: FleetSum): DashboardState {
     broadcastVisible: feed.sort((a, b) => b.atMs - a.atMs).slice(0, BROADCAST_MAX),
     eventStream: stream.sort((a, b) => a.atMs - b.atMs).slice(-STREAM_MAX),
     eventCount,
-    disk,
+    // Each member's disk is its own, and said with its name (`FleetCrew.disk`).
+    disk: null,
     approvals,
     approvalPresses,
     failures,
@@ -179,6 +180,11 @@ export function sumFleet(input: FleetSum): DashboardState {
     notices: fleetNotices(fleet, nowMs).map((notice) => noticeCard(notice, nowMs)),
     readOnly: false,
   };
+}
+
+/** A card's button that goes straight to one member's card on the Fleet page. */
+function memberAction(memberId: string, name: string): NonNullable<FleetNoticeCard['action']> {
+  return { label: `See ${name}`, hint: `Go to ${name} on the Fleet page`, page: memberPage(memberId) };
 }
 
 /** A fleet notice as the card the inbox draws for it. */
@@ -223,14 +229,14 @@ export function noticeCard(notice: FleetNotice, nowMs: number): FleetNoticeCard 
         line: Number.isFinite(seen)
           ? `last heard from ${formatDuration(Math.max(0, nowMs - seen))} ago — its repositories get no work done until it is back`
           : 'it has not connected since it was enrolled — its repositories get no work done',
-        action: { label: 'See the fleet', hint: `Go to Fleet to see ${notice.name}`, page: 'fleet' },
+        action: memberAction(notice.memberId, notice.name),
       };
     }
     case 'member-note':
       return {
-        id, accent: 'alarm', eyebrow: notice.name, title: notice.message, repo: '', facts: [],
-        line: 'said by the fleet member itself — it keeps trying',
-        action: { label: 'See the fleet', hint: `Go to Fleet to see ${notice.name}`, page: 'fleet' },
+        id, accent: 'alarm', eyebrow: 'Fleet member needs attention', title: notice.name, repo: '', facts: [],
+        line: `${notice.message} — said by ${notice.name} itself, which keeps trying`,
+        action: memberAction(notice.memberId, notice.name),
       };
   }
 }

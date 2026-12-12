@@ -1,7 +1,7 @@
 import { LitElement, html, nothing } from 'lit';
 import { memberOnline, type FleetMember } from '../../shared/protocol.js';
 import { sameCommit, shortCommit } from '../../shared/release.js';
-import { formatDuration } from '../shared/format.js';
+import { formatBytes, formatDuration } from '../shared/format.js';
 import { systemView } from '../shared/system-view.js';
 import { usageGaugeView, usageLimitUntilMs } from '../shared/usage-gauge.js';
 import { liveHold } from '../shared/vitals.js';
@@ -74,6 +74,7 @@ export class ShipyardFleet extends LitElement {
   static override properties = {
     store: { attribute: false },
     api: { attribute: false },
+    member: { attribute: false },
     _view: { state: true },
     _code: { state: true },
     _busy: { state: true },
@@ -87,6 +88,9 @@ export class ShipyardFleet extends LitElement {
 
   store: FleetStore | null = null;
   api: Api | null = null;
+  /** The member an inbox card sent the operator to (`#/fleet?member=m_1`):
+   *  its card is brought into view and picked out. */
+  member: string | null = null;
 
   private _view: ConsoleView | null = null;
   private _code: { code: string; expiresAt: string } | null = null;
@@ -103,8 +107,23 @@ export class ShipyardFleet extends LitElement {
   /** A repository being re-assigned by a drop, until the platform answers and the fleet is read again. */
   private _moving: RepoMove | null = null;
   private _unsubs: Array<() => void> = [];
+  /** The member whose card has been brought into view, so it is done once, not at every tick. */
+  private _shown: string | null = null;
 
   protected override createRenderRoot() { return this; }
+
+  override updated() {
+    if (this.member === null) {
+      this._shown = null;
+      return;
+    }
+    if (this._shown === this.member) return;
+    // Not there until the fleet has been read: tried again at the next render.
+    const card = [...this.querySelectorAll<HTMLElement>('[data-member]')].find((el) => el.dataset.member === this.member);
+    if (!card) return;
+    this._shown = this.member;
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
 
   override connectedCallback() {
     super.connectedCallback();
@@ -310,9 +329,14 @@ export class ShipyardFleet extends LitElement {
     const system = crew?.online && crew.system ? systemView(crew.system) : null;
     const busy = (this._busy?.endsWith(`:${member.id}`) ?? false) || this._moving?.from === member.id;
     const drop = this._dropOn === member.id ? ' is-drop' : this._takes(member) ? ' is-droppable' : '';
+    const focused = this.member === member.id ? ' is-focus' : '';
+    // Short of space where it keeps its checkouts: what the inbox's card about it sends the operator here for.
+    const disk = crew?.online && crew.disk?.low ? crew.disk : null;
     return html`
       <article
-        class="console-card console-member is-${standing.tone}${drop}"
+        class="console-card console-member is-${standing.tone}${drop}${focused}"
+        data-member="${member.id}"
+        aria-current="${focused ? 'true' : 'false'}"
         aria-busy="${busy ? 'true' : 'false'}"
         @dragenter=${(event: DragEvent) => this._dragEnter(member, event)}
         @dragover=${(event: DragEvent) => this._dragOver(member, event)}
@@ -332,6 +356,10 @@ export class ShipyardFleet extends LitElement {
           <span class="console-standing is-${standing.tone}">${standing.word}</span>
         </header>
         <p class="console-note${standing.tone === 'down' ? ' is-down' : ''}">${standing.detail}</p>
+        ${disk ? html`<p class="console-note is-down">
+          Disk almost full: ${formatBytes(disk.freeBytes)} free where it keeps its checkouts${disk.path ? html` (<code>${disk.path}</code>)` : nothing}${host?.hostname ? ` on ${host.hostname}` : ''}, and it needs ${formatBytes(disk.minFreeBytes)}.
+          New work is on hold, and every idle checkout is already removed — free some space there and it resumes by itself.
+        </p>` : nothing}
 
         <dl class="console-facts">
           <div>

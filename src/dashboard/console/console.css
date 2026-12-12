@@ -253,6 +253,7 @@ html, body {
 .console-member { transition: border-color .12s, box-shadow .12s, background .12s; }
 .console-member.is-droppable { border-style: dashed; border-color: var(--shell-line-strong); }
 .console-member.is-drop { border-style: solid; border-color: var(--trim-bright); background: var(--shell-raised-2); box-shadow: 0 0 0 3px rgba(var(--trim-rgb), .16); }
+.console-member.is-focus { border-color: var(--trim-bright); box-shadow: 0 0 0 3px rgba(var(--trim-rgb), .22); }
 .console-card-head { display: flex; align-items: center; gap: 10px; }
 .console-card-head h2 {
   flex: 1;

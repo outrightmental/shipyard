@@ -1,5 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
-import { memberOnline, type FleetMember } from '../../shared/protocol.js';
+import { memberOnline, type FleetMember, type HostInfo } from '../../shared/protocol.js';
 import { sameCommit, shortCommit } from '../../shared/release.js';
 import { formatBytes, formatDuration } from '../shared/format.js';
 import { systemView } from '../shared/system-view.js';
@@ -17,6 +17,16 @@ export function enrollCommands(code: string): string[] {
     'npm ci',
     `npm run enroll -- --code ${code}`,
   ];
+}
+
+/**
+ * A machine's fixed specs, as one line: "linux · x64 · 4 cpus · 16 GB · node 24.22.3".
+ * Whatever the host did not say — or said as nothing usable — is left out.
+ */
+export function machineSpecs(host: HostInfo): string {
+  const memoryMb = host.totalMemoryMb;
+  const memory = typeof memoryMb === 'number' && Number.isFinite(memoryMb) && memoryMb > 0 ? formatBytes(memoryMb * 1024 * 1024) : '';
+  return [host.platform, host.arch, host.cpus ? `${host.cpus} cpus` : '', memory, host.node ? `node ${host.node}` : ''].filter(Boolean).join(' · ');
 }
 
 /** How a member stands, in a word and a tone, at `nowMs`. */
@@ -389,7 +399,7 @@ export class ShipyardFleet extends LitElement {
           </div>
           <div>
             <dt>Machine</dt>
-            <dd>${host ? html`${host.hostname || 'unnamed'} <span class="console-faint">${[host.platform, host.arch, host.cpus ? `${host.cpus} cpus` : '', host.node ? `node ${host.node}` : ''].filter(Boolean).join(' · ')}</span>` : html`<span class="console-faint">not said yet</span>`}</dd>
+            <dd>${host ? html`${host.hostname || 'unnamed'} <span class="console-faint">${machineSpecs(host)}</span>` : html`<span class="console-faint">not said yet</span>`}</dd>
           </div>
           <div>
             <dt>Performance</dt>

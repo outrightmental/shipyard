@@ -1,18 +1,26 @@
-# The console at https://shipyard.outright.io: the static build in a private
+# The console at https://shipyard.outrightmental.com: the static build in a private
 # bucket behind CloudFront, the API proxied on the same origin (no CORS, the
 # bearer token forwarded), everything else the single-page app (a path with no
 # file extension is index.html, /auth/callback among them: it is where Outright
 # Mental ID sends the browser back to). config.json is written here from the
 # hosts and the identity provider, never bundled.
 #
+# The one distribution answers on two names (main.tf): the console host, and the
+# service host, shipyard.outright.io, the console's address until 2026-12 and
+# still the address every fleet member enrolled until then and the GitHub App's
+# webhook were given. The platform's paths answer on both and are never
+# redirected; a page asked for on the service host is sent to the same page of
+# the console host (functions/console-route.js).
+#
 # THE CONSOLE IS BUILT BEFORE THE APPLY: `npm run build:console`
 # (tools/build-console.mjs) writes dist/console/.
 
-# --- Certificate: the console host and the WebSocket host ------------------
+# --- Certificate: every name of the platform -------------------------------
+# The names are in two zones, and each is proved in its own (data.tf, zone_id_of).
 
 resource "aws_acm_certificate" "platform" {
   domain_name               = var.console_host
-  subject_alternative_names = [var.ws_host]
+  subject_alternative_names = [for host in local.hosts : host if host != var.console_host]
   validation_method         = "DNS"
 
   lifecycle {
@@ -25,7 +33,7 @@ resource "aws_route53_record" "cert_validation" {
     for dvo in aws_acm_certificate.platform.domain_validation_options :
     dvo.domain_name => { name = dvo.resource_record_name, type = dvo.resource_record_type, record = dvo.resource_record_value }
   }
-  zone_id         = data.aws_route53_zone.outright.zone_id
+  zone_id         = local.zone_id_of[each.key]
   name            = each.value.name
   type            = each.value.type
   ttl             = 60
@@ -156,23 +164,17 @@ locals {
   api_paths = ["/api/*", "/fleet/*", "/enroll*", "/hooks/*", "/healthz"]
 }
 
-# The single-page app's routing, on the static origin only: a path with no file extension is the
-# app's (served as index.html); a file is itself. The API behaviors never see this function, so a
-# 404 from the platform stays a 404 to its caller (the console's fetches, a fleet member).
+# The console's routing, on the static origin only (functions/console-route.js): a page on any name
+# but the console host is sent to the same page there; on the console host a path with no file
+# extension is the app's (served as index.html); a file is itself. The API behaviors never see this
+# function, so a 404 from the platform stays a 404 to its caller (the console's fetches, a fleet
+# member), and nothing a machine or GitHub sends is ever redirected.
 resource "aws_cloudfront_function" "spa" {
   name    = "${local.name}-console-spa"
   runtime = "cloudfront-js-2.0"
-  comment = "Serve index.html for app routes; files as themselves"
+  comment = "Pages to the console host; index.html for app routes; files as themselves"
   publish = true
-  code    = <<-EOT
-    function handler(event) {
-      var request = event.request;
-      var uri = request.uri;
-      if (uri === '/' || uri.indexOf('.') !== -1) { return request; }
-      request.uri = '/index.html';
-      return request;
-    }
-  EOT
+  code    = templatefile("${path.module}/functions/console-route.js", { console_host = lower(var.console_host) })
 }
 
 resource "aws_cloudfront_distribution" "console" {
@@ -180,7 +182,7 @@ resource "aws_cloudfront_distribution" "console" {
   is_ipv6_enabled     = true
   comment             = var.console_host
   http_version        = "http2and3"
-  aliases             = [var.console_host]
+  aliases             = local.console_names
   default_root_object = "index.html"
   price_class         = "PriceClass_100"
 
@@ -245,9 +247,13 @@ resource "aws_cloudfront_distribution" "console" {
   }
 }
 
+# One address record of each kind for each name the distribution answers on, each in its own zone
+# (data.tf, zone_id_of).
 resource "aws_route53_record" "console_a" {
-  zone_id = data.aws_route53_zone.outright.zone_id
-  name    = var.console_host
+  for_each = toset(local.console_names)
+
+  zone_id = local.zone_id_of[each.value]
+  name    = each.value
   type    = "A"
   alias {
     name                   = aws_cloudfront_distribution.console.domain_name
@@ -257,12 +263,26 @@ resource "aws_route53_record" "console_a" {
 }
 
 resource "aws_route53_record" "console_aaaa" {
-  zone_id = data.aws_route53_zone.outright.zone_id
-  name    = var.console_host
+  for_each = toset(local.console_names)
+
+  zone_id = local.zone_id_of[each.value]
+  name    = each.value
   type    = "AAAA"
   alias {
     name                   = aws_cloudfront_distribution.console.domain_name
     zone_id                = aws_cloudfront_distribution.console.hosted_zone_id
     evaluate_target_health = false
   }
+}
+
+# The pair that was the console host's until 2026-12 is the service host's now: the same records, kept
+# where they are, so the name that every fleet member and the GitHub App were given never stops resolving.
+moved {
+  from = aws_route53_record.console_a
+  to   = aws_route53_record.console_a["shipyard.outright.io"]
+}
+
+moved {
+  from = aws_route53_record.console_aaaa
+  to   = aws_route53_record.console_aaaa["shipyard.outright.io"]
 }

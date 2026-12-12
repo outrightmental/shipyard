@@ -325,7 +325,11 @@ export function logsSizeCapped(dryRun: string | null, logs: readonly string[]): 
   const blocks = dryRun.split(/^rotating pattern: /m).slice(1);
   return logs.every((log) => {
     const block = blocks.find((text) => text.split(/\s+/).includes(log));
-    return block !== undefined && /log files >= \d+ are rotated earlier|only log files >= \d+ are rotated/.test(block);
+    // `maxsize` (rotated earlier than its schedule), or `size` in place of a
+    // schedule, which logrotate prints after the paths as "<n> bytes (...)".
+    // Not `minsize` ("only log files >= <n> bytes are rotated"): that only
+    // holds a small log back, and caps nothing.
+    return block !== undefined && /log files >= \d+ are rotated earlier|\s\d+ bytes \(/.test(block);
   });
 }
 

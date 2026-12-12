@@ -136,6 +136,11 @@ test("reading the machine: logrotate's own dry run, a timer's schedule, the keyr
   assert.equal(logsSizeCapped(capped, ["/var/log/syslog", "/var/log/auth.log"]), true);
   assert.equal(logsSizeCapped(capped, ["/var/log/syslog", "/var/log/messages"]), false, "a log no stanza names is not capped");
   assert.equal(logsSizeCapped(null, ["/var/log/syslog"]), null);
+  // As logrotate 3.21 prints them: `size 1M` caps; `minsize 1M` on a weekly schedule does not.
+  const sized = "rotating pattern: /var/log/syslog  1048576 bytes (4 rotations)\nempty log files are not rotated, old logs are removed\nconsidering log /var/log/syslog\n";
+  assert.equal(logsSizeCapped(sized, ["/var/log/syslog"]), true);
+  const minsized = "rotating pattern: /var/log/syslog  weekly (4 rotations)\nempty log files are not rotated, only log files >= 1048576 bytes are rotated, old logs are removed\nconsidering log /var/log/syslog\n";
+  assert.equal(logsSizeCapped(minsized, ["/var/log/syslog"]), false);
 
   const quarterHour = [
     "  Original form: *:0/15",

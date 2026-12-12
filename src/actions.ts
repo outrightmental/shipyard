@@ -616,6 +616,7 @@ export async function executeAction(
           `(oldest incomplete check started ${pendingDesc} ago).`,
         );
       }
+      const commentsReadAt = new Date().toISOString();
       const [failingChecks, userComments] = await Promise.all([
         gitHubClient.listFailingCheckRuns({
           pullRequestNumber: pullRequest.number,
@@ -658,6 +659,11 @@ export async function executeAction(
           "Shipyard will not try again on this commit: push a commit or comment here to have it look again."
         : `Addressed failing CI checks and pushed a fix (${failingChecks.map((c) => c.name).join(", ") || "unknown checks"}).`;
       await postAndRecordComment(gitHubClient, sessionStore, pullRequest.number, checksComment);
+      // The PR now waits for a person's comment (or a new commit): a comment
+      // made after this try read the PR's comments takes it up again.
+      if (checksNoCommits && sessionStore.setLastReadCommentAt) {
+        await sessionStore.setLastReadCommentAt(pullRequest.number, commentsReadAt);
+      }
       return { noCommitsPushed: checksNoCommits };
     }
 

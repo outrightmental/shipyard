@@ -9,7 +9,7 @@ import { EventEmitter, type DashboardEvent } from "../src/event-emitter.js";
 import { enrollMachine, EnrollRefused, waitUntilOnline } from "../src/fleet/enroll.js";
 import { GitHubTokenKeeper, RENEW_WITH_LESS_THAN_MS } from "../src/fleet/github-token.js";
 import { hostInfo, readEnrollment, readToken } from "../src/fleet/machine.js";
-import { diffRepos, envConfigOf, FleetMember, ignoredKeysLine, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, readMachineEnv, type FleetHooks } from "../src/fleet/member.js";
+import { dashboardFullscreenLine, diffRepos, envConfigOf, FleetMember, ignoredKeysLine, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, readMachineEnv, type FleetHooks } from "../src/fleet/member.js";
 import { installService, launchdPlist, systemdUnit, windowsServiceCommand, windowsServiceScript } from "../src/fleet/service.js";
 import { availableFromVmStat, cpuUse, LoopLag, SystemMonitor, type CoreTimes, type SystemProbe } from "../src/fleet/system-monitor.js";
 import { fastForwardTo, needsUpdate, RESTART_EXIT_CODE, type GitRunner, type UpdateResult } from "../src/fleet/update.js";
@@ -254,13 +254,14 @@ test("Shipyard says what a member works on and which models it uses; the machine
       "claude_describe_model: claude-fable-5-2",
       "claude_timeout_seconds: 7200",
       "dashboard_port: 3100",
+      "dashboard_fullscreen: false",
       "memory_per_cylinder_gb: 2",
       "max_concurrency: 12",
       "github_tokens: [{ name: default, token: nope }]",
       "projects: [{ github_repository: acme/sneaky }]",
     ].join("\n"));
     const machine = machineSettings(home);
-    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100, memory_per_cylinder_gb: 2 }, "models, effort, the pool and repositories are left out");
+    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100, dashboard_fullscreen: false, memory_per_cylinder_gb: 2 }, "models, effort, the pool and repositories are left out");
     assert.deepEqual(readMachineEnv(home).ignored, [
       "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
       "claude_describe_model", "max_concurrency", "github_tokens", "projects",
@@ -275,7 +276,7 @@ test("Shipyard says what a member works on and which models it uses; the machine
       engineDefaults: {}, github: { ready: true }, git: null, wsUrl: "",
     };
     assert.deepEqual(envConfigOf(config, machine), {
-      claude_timeout_seconds: 7200, dashboard_port: 3100, memory_per_cylinder_gb: 2,
+      claude_timeout_seconds: 7200, dashboard_port: 3100, dashboard_fullscreen: false, memory_per_cylinder_gb: 2,
       max_concurrency: 5, dashboard_title: "atlas", github_tokens: [],
       projects: [
         { github_repository: "acme/widgets", max_concurrency: 2, focus_mode: true },
@@ -1008,4 +1009,14 @@ test("a member reports its machine with everything else, and a console is brough
   const last = await count();
   await new Promise((resolve) => { setTimeout(resolve, 150); });
   assert.equal(await count(), last);
+});
+
+test("a member's env.yaml dashboard_fullscreen that is not true or false is named in the log (#75)", () => {
+  assert.equal(dashboardFullscreenLine("/h", undefined), null);
+  assert.equal(dashboardFullscreenLine("/h", true), null);
+  assert.equal(dashboardFullscreenLine("/h", false), null);
+  // YAML reads `no` as a word, not as false: the member would stay fullscreen without a word.
+  const line = dashboardFullscreenLine("/h", "no");
+  assert.ok(line);
+  assert.match(line, /dashboard_fullscreen to "no", which is not true or false/);
 });

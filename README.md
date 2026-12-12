@@ -101,7 +101,7 @@ npm ci
 npm run enroll -- --code enr_…
 ```
 
-The script checks the machine, puts right what it can, redeems the code, installs the member as a service that starts with the machine, and waits until Shipyard shows it online. The machine's browser opens its own dashboard.
+The script checks the machine, puts right what it can, redeems the code, installs the member as a service that starts with the machine, and waits until Shipyard shows it online. The machine's browser opens its own dashboard, fullscreen and with no window chrome.
 
 What it checks, on every system a member runs on, besides Node, git and the Claude CLI's login:
 
@@ -137,8 +137,9 @@ A fleet member is Shipyard's engine pool with its orders coming from the platfor
 | --- | --- |
 | Its enrollment and token | `~/.shipyard/` (`SHIPYARD_HOME`) |
 | Its log | `~/.shipyard/fleet.log` (Linux: `journalctl --user -u shipyard-fleet -f`) |
-| Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard (**Settings → Engine defaults**, and each repository's own settings), and a key for them in this file is ignored with a line in the member's log. |
+| Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port, whether its dashboard opens fullscreen. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard (**Settings → Engine defaults**, and each repository's own settings), and a key for them in this file is ignored with a line in the member's log. |
 | Its checkouts and scratch | `~/.shipyard/checkouts` and `~/.shipyard/tmp`, whatever `SHIPYARD_HOME` says. A machine that kept them in the engine's old home directory, `~/.yoke/`, has them moved there the first time it starts. The checkouts of a repository assigned away from the member, and of one it worked before it was enrolled, are removed once they have sat unused for a day, or for `checkout_retention_hours` if that is longer; its clone of the repository, with its branches, is kept. |
+| Its screen | The member opens its dashboard fullscreen, with no address bar, tabs or title bar: the kiosk mode of Google Chrome, Microsoft Edge, Chromium, Brave or Firefox, the first one installed, on a profile of its own in `~/.shipyard/dashboard-browser`. With none of them it opens the default browser in an ordinary window, and its log says so. Alt+F4 (⌘Q on macOS) closes it; the member opens it again the next time it starts with no dashboard open. `dashboard_fullscreen: false` in its `env.yaml` opens an ordinary window instead. |
 | Run it by hand | `npm run fleet` |
 | Check it and put it right | `npm run enroll` in its checkout, with no code: it keeps its enrollment and token, and puts right what it can |
 | Enroll it again | `npm run enroll -- --code <a new code>`: it stays the member it was, with its name and its repositories |

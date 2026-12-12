@@ -94,6 +94,19 @@ export function ignoredKeysLine(home: string, ignored: readonly string[]): strin
   );
 }
 
+/**
+ * What a member says when its env.yaml's `dashboard_fullscreen` is not true
+ * or false (YAML reads `no` or `off` as words, not as false), or null when it
+ * is fine. The member then opens its dashboard fullscreen, its default (#75).
+ */
+export function dashboardFullscreenLine(home: string, value: unknown): string | null {
+  if (value === undefined || value === null || typeof value === "boolean") return null;
+  return (
+    `${join(home, "env.yaml")} sets dashboard_fullscreen to ${JSON.stringify(value)}, which is not true or false: ` +
+    `it is ignored, and the dashboard opens fullscreen. Write true or false.`
+  );
+}
+
 /** A repository as Shipyard assigned it, as the engine pool's project configuration describes it. */
 export function projectOf(repo: MemberConfig["repos"][number]): ProjectEnvConfig {
   return {
@@ -256,6 +269,8 @@ export class FleetMember {
     this.log = options.log;
     const ignoredLine = ignoredKeysLine(home, machineEnv.ignored);
     if (ignoredLine) this.log(ignoredLine);
+    const fullscreenLine = dashboardFullscreenLine(home, this.machine.dashboard_fullscreen);
+    if (fullscreenLine) this.log(fullscreenLine);
     this.emitter = options.emitter;
     this.client = new PlatformClient({
       platformUrl: enrollment.platformUrl,

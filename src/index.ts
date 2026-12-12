@@ -712,6 +712,13 @@ interface CheckoutUpkeep {
   rootDir: string;
   /** `min_free_disk_gb`, in bytes; 0 turns the low-disk eviction and hold off. */
   minFreeBytes: number;
+  /**
+   * The global `checkout_retention_hours`, in milliseconds: how long a checkout
+   * of a repository no longer worked here sits untouched before it goes.
+   */
+  unassignedRetentionMs: number;
+  /** When the last pass began (epoch millis); 0 before the first. */
+  lastPassAtMs: number;
   /** Shared with the planner — see `reserveUnclaimed`. */
   reservations: Set<string>;
   diskHold: DiskSpaceHold;
@@ -725,6 +732,8 @@ interface CheckoutUpkeep {
  * project's `checkout_retention_hours`; then, if the disk is still short of
  * `min_free_disk_gb`, evict idle ones least recently used first, across every
  * project, and if even that is not enough hold new work until there is room.
+ * The checkouts of a repository no longer worked here go too, once they have
+ * sat untouched for the global `checkout_retention_hours`.
  * Each removal, and the space it freed, is a maintenance bullet.
  */
 async function runCheckoutMaintenance(
@@ -738,6 +747,7 @@ async function runCheckoutMaintenance(
   section("Checkouts");
   note(`looking for finished and idle checkouts under ${upkeep.rootDir}…`);
   const nowMs = Date.now();
+  upkeep.lastPassAtMs = nowMs;
   const report = await runCheckoutReaper({
     projects: contexts.map((ctx) => ({
       repoKey: ctx.repoKey,
@@ -750,6 +760,7 @@ async function runCheckoutMaintenance(
     })),
     checkoutRootDir: upkeep.rootDir,
     minFreeBytes: upkeep.minFreeBytes,
+    unassignedRetentionMs: upkeep.unassignedRetentionMs,
     claimedActions,
     reservations: upkeep.reservations,
     dryRun: upkeep.dryRun,
@@ -1097,7 +1108,13 @@ async function runEngine(
         }
         // Across every project at once: they share the disk, so eviction
         // under pressure goes least recently used first over all of them.
-        if (maintained) {
+        // With no project at all there is no project maintenance to follow,
+        // but the checkouts of the repositories that were worked still need
+        // clearing: a fleet member whose every repository was assigned away
+        // kept them all for good. Once a cycle, then.
+        const noProjectsDue =
+          contexts.length === 0 && Date.now() - upkeep.lastPassAtMs >= globalCycleMinimumMs;
+        if (maintained || noProjectsDue) {
           try {
             await runCheckoutMaintenance(contexts, claimedActions, upkeep, shutdownSignal, emitter);
           } catch (error) {
@@ -1753,6 +1770,10 @@ async function main(): Promise<void> {
   const upkeep: CheckoutUpkeep = {
     rootDir: defaultCheckoutRootDir(),
     minFreeBytes,
+    unassignedRetentionMs: Math.round(
+      (envConfig.checkout_retention_hours ?? DEFAULT_CHECKOUT_RETENTION_HOURS) * 3_600_000,
+    ),
+    lastPassAtMs: 0,
     reservations: new Set<string>(),
     diskHold: new DiskSpaceHold(),
     dryRun,
@@ -1803,7 +1824,10 @@ async function main(): Promise<void> {
           // What an engine is running on it holds its own reference, and finishes.
           if (index >= 0) contexts.splice(index, 1);
           emitter.emit("project-removed", { repo });
-          write(`${repo} is no longer assigned to this member: what is running on it is left to finish.`);
+          write(
+            `${repo} is no longer assigned to this member: what is running on it is left to finish, ` +
+              `and its checkouts are removed once they have sat unused for ${formatDuration(upkeep.unassignedRetentionMs)}.`,
+          );
         }
         for (const repo of added) {
           const ctx = makeContext(projectOf(repo));

@@ -1,5 +1,5 @@
 import { lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { runCommand, withCanonicalCloneLock } from "./claude-agent.js";
 import { formatBytes, measureDirectoryBytes, readFreeBytes } from "./fs-utils.js";
@@ -25,6 +25,16 @@ import type { RepositorySnapshot } from "./types.js";
  * period, and evicts idle ones least recently used first while the disk is
  * short of space. It never removes one an engine has claimed, nor one whose
  * detached HEAD only it still holds.
+ *
+ * It also looks beyond the repositories worked here now. A repository taken
+ * out of `projects`, renamed, or — on a fleet member — assigned to another
+ * member or to no one, leaves its directory under the checkout root, and
+ * nothing used to look at it again. On 2026-12-12 a fleet member's disk held
+ * 155 checkouts, 34 GB, of six repositories it had stopped working two months
+ * before, while its pass reported "4 checkout(s) on disk". Each such checkout
+ * now goes once it has sat untouched for the global retention period
+ * (`unassigned`). The repository's canonical clone is left as it is: its
+ * branches are the commits' only copy until they are pushed.
  */
 
 export type CheckoutKind = "issue" | "pr";
@@ -58,6 +68,11 @@ export interface CheckoutState {
   headReachable: boolean;
   /** Its project's `checkout_retention_hours`, in milliseconds. */
   retentionMs: number;
+  /**
+   * False when its repository is not one worked here any more: no longer in
+   * `projects`, renamed, or assigned to another fleet member or to no one.
+   */
+  assigned: boolean;
 }
 
 /** Why a checkout is removed. */
@@ -66,6 +81,8 @@ export type RemovalReason =
   | "closed"
   /** Unclaimed and untouched for longer than the retention period. */
   | "idle"
+  /** Its repository is no longer worked here, and it has been untouched for the retention period. */
+  | "unassigned"
   /** Least recently used while the disk is short of space. */
   | "disk-pressure";
 
@@ -103,6 +120,12 @@ export interface ReapSelection {
  * free space below `minFreeBytes`, the rest are evicted least recently used
  * first until the checkouts' sizes say there will be enough. `minFreeBytes` of
  * 0, or free space that could not be read, turns that eviction off.
+ *
+ * A checkout of a repository no longer worked here goes only once it has been
+ * untouched for the retention period, and is never evicted for space before
+ * then. Nothing here holds its claims any more, and a second Shipyard process
+ * sharing the checkout root may be working it: its being recently used is the
+ * one sign of that which can be read from here.
  */
 export function selectCheckoutsToReap(input: {
   checkouts: readonly CheckoutState[];
@@ -123,8 +146,8 @@ export function selectCheckoutsToReap(input: {
     } else if (checkout.open === false) {
       remove.push({ checkout, reason: "closed" });
     } else if (nowMs - checkout.lastUsedMs >= checkout.retentionMs) {
-      remove.push({ checkout, reason: "idle" });
-    } else {
+      remove.push({ checkout, reason: checkout.assigned ? "idle" : "unassigned" });
+    } else if (checkout.assigned) {
       evictable.push(checkout);
     }
   }
@@ -206,6 +229,67 @@ export interface ReaperProject {
   openWork: OpenWork;
   /** `checkout_retention_hours`, in milliseconds. */
   retentionMs: number;
+  /** False for a repository no longer worked here; see {@link findUnassignedProjects}. Default true. */
+  assigned?: boolean;
+}
+
+/**
+ * The repository a canonical clone was cloned from, as "owner/repo", read from
+ * its `origin` URL: `https://github.com/<owner>/<repo>.git` as Shipyard clones
+ * it, or any other URL whose path ends in the two. Undefined when there is no
+ * clone there, or its URL says neither.
+ */
+export async function readCloneRepoKey(canonicalDir: string): Promise<string | undefined> {
+  let url: string;
+  try {
+    // `--git-dir`, not `cwd`: with no `.git` there, git would go up the tree
+    // looking for one, and answer for whatever repository it found.
+    url = (await runCommand("git", ["--git-dir", join(canonicalDir, ".git"), "config", "--get", "remote.origin.url"], {
+      captureStdout: true,
+      captureStderr: true,
+    })).trim();
+  } catch {
+    return undefined;
+  }
+  const match = /[/:]([^/:]+)\/([^/]+?)(?:\.git)?\/*$/.exec(url);
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
+/**
+ * Every directory under the checkout root that belongs to none of `projects`:
+ * a repository this process worked once and does not now. Each comes back as
+ * a project of its own, with nothing known of its open work, the global
+ * retention period, and `assigned: false`. A directory's name is matched to a
+ * project's without regard to case, so that on a filesystem that ignores case
+ * a project's own directory, spelled differently, is never taken for another.
+ */
+export async function findUnassignedProjects(options: {
+  checkoutRootDir: string;
+  projects: readonly ReaperProject[];
+  /** The global `checkout_retention_hours`, in milliseconds. */
+  retentionMs: number;
+}): Promise<ReaperProject[]> {
+  const worked = new Set(options.projects.map((p) => basename(dirname(p.canonicalDir)).toLowerCase()));
+  let entries;
+  try {
+    entries = await readdir(options.checkoutRootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const unassigned: ReaperProject[] = [];
+  for (const entry of entries.sort((a, b) => compareText(a.name, b.name))) {
+    if (!entry.isDirectory() || worked.has(entry.name.toLowerCase())) continue;
+    const canonicalDir = join(options.checkoutRootDir, entry.name, "_main");
+    unassigned.push({
+      // The directory's name when the clone does not say: `<owner>-<repo>`.
+      repoKey: (await readCloneRepoKey(canonicalDir)) ?? entry.name,
+      canonicalDir,
+      openWork: { issueNumbers: undefined, pullRequestNumbers: undefined },
+      retentionMs: options.retentionMs,
+      assigned: false,
+    });
+  }
+  return unassigned;
 }
 
 /** Where a checkout's git state lives. */
@@ -369,6 +453,7 @@ export async function inspectProjectCheckouts(
       sizeBytes: 0,
       headReachable: git.kind === "worktree" ? await worktreeHeadReachable(dir, git.gitDir) : true,
       retentionMs: project.retentionMs,
+      assigned: project.assigned ?? true,
     });
   }
   return { checkouts, ownClones };
@@ -449,6 +534,12 @@ export interface CheckoutReaperOptions {
   checkoutRootDir: string;
   /** `min_free_disk_gb`, in bytes; 0 turns disk-pressure eviction off. */
   minFreeBytes: number;
+  /**
+   * The global `checkout_retention_hours`, in milliseconds: how long a checkout
+   * of a repository no longer worked here is kept untouched before it goes.
+   * Omitted, the checkout root is not looked through for such repositories.
+   */
+  unassignedRetentionMs?: number;
   /** The engines' claims. A claimed checkout is never removed. */
   claimedActions: ReadonlySet<string>;
   /**
@@ -481,11 +572,18 @@ export async function runCheckoutReaper(options: CheckoutReaperOptions): Promise
 
   const checkouts: CheckoutState[] = [];
   const ownClones: string[] = [];
-  const canonicalDirByRepo = new Map<string, string>();
-  for (const project of options.projects) {
+  const looked = new Set<string>();
+  const unassigned = options.unassignedRetentionMs === undefined
+    ? []
+    : await findUnassignedProjects({
+      checkoutRootDir: options.checkoutRootDir,
+      projects: options.projects,
+      retentionMs: options.unassignedRetentionMs,
+    });
+  for (const project of [...options.projects, ...unassigned]) {
     // Two projects naming one repository share its checkouts: look once.
-    if (canonicalDirByRepo.has(project.repoKey)) continue;
-    canonicalDirByRepo.set(project.repoKey, project.canonicalDir);
+    if (looked.has(project.canonicalDir)) continue;
+    looked.add(project.canonicalDir);
     const found = await inspectProjectCheckouts(project, claimedActions);
     checkouts.push(...found.checkouts);
     ownClones.push(...found.ownClones);
@@ -531,7 +629,8 @@ export async function runCheckoutReaper(options: CheckoutReaperOptions): Promise
         report({ checkout, reason, status: "would-remove", sizeBytes });
         continue;
       }
-      await remove(canonicalDirByRepo.get(checkout.repoKey)!, checkout.dir);
+      // Every checkout sits beside the canonical clone it is a worktree of.
+      await remove(join(dirname(checkout.dir), "_main"), checkout.dir);
       freedBytes += sizeBytes;
       report({ checkout, reason, status: "removed", sizeBytes });
     } catch (error) {
@@ -577,6 +676,9 @@ export function describeRemovalReason(
         : `PR #${checkout.number} is merged or closed`;
     case "idle":
       return `unused for ${formatHours(nowMs - checkout.lastUsedMs)} (keeps ${formatHours(checkout.retentionMs)})`;
+    case "unassigned":
+      return `its repository is no longer worked here, and it has been unused for ` +
+        `${formatHours(nowMs - checkout.lastUsedMs)} (keeps ${formatHours(checkout.retentionMs)})`;
     case "disk-pressure":
       return `least recently used (${formatHours(nowMs - checkout.lastUsedMs)} ago) while the disk is short of space`;
   }

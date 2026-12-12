@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,11 +11,13 @@ import {
   DiskSpaceHold,
   findUnassignedProjects,
   inspectProjectCheckouts,
+  isClaimedInDirectory,
   isHeadReachable,
   openWorkFromSnapshot,
   removeCheckout,
   runCheckoutReaper,
   selectCheckoutsToReap,
+  UNASSIGNED_MIN_RETENTION_MS,
 } from "../src/checkout-reaper.js";
 import { issueClaimKey, pullRequestClaimKey, tryClaimFromPlan } from "../src/scheduler.js";
 import type { OrchestratorAction, RepositorySnapshot } from "../src/types.js";
@@ -425,16 +427,25 @@ async function backdate(paths: readonly string[], ageMs: number): Promise<void> 
 }
 
 test("every directory under the root that is no project's is a repository no longer worked here", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "shipyard-reaper-find-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const worked = await makeCheckoutDirs(root, []);
-  // The worked project's own directory, spelled as a filesystem that ignores case might give it back.
+  const base = await mkdtemp(join(tmpdir(), "shipyard-reaper-find-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, "checkouts");
+  await makeCheckoutDirs(root, []);
+  // The worked project's own directory, reached by another spelling of its path,
+  // as a filesystem that ignores case can give it: the same directory, so not another.
+  await symlink(root, join(base, "elsewhere"));
+  const worked = join(base, "elsewhere", "acme-widgets", "_main");
+  // On a filesystem that heeds case, one differing only in case is another directory.
   await mkdir(join(root, "ACME-Widgets"), { recursive: true });
-  // A clone whose origin names its repository, and a directory with no clone at all.
+  // Clones whose origins name their repositories, and a directory with no clone at all.
   const gadgets = join(root, "acme-gadgets", "_main");
   await mkdir(gadgets, { recursive: true });
   git(gadgets, "init", "-b", "main");
   git(gadgets, "remote", "add", "origin", "git@github.com:Acme/Gadgets.git");
+  const gizmos = join(root, "acme-gizmos", "_main");
+  await mkdir(gizmos, { recursive: true });
+  git(gizmos, "init", "-b", "main");
+  git(gizmos, "remote", "add", "origin", "https://github.com/acme/gizmos.git/");
   await mkdir(join(root, "acme-sprockets", "issue-1"), { recursive: true });
   await writeFile(join(root, "stray.txt"), "not a project\n");
 
@@ -446,16 +457,29 @@ test("every directory under the root that is no project's is a repository no lon
       openWork: { issueNumbers: undefined, pullRequestNumbers: undefined },
       retentionMs: HOUR,
     }],
-    retentionMs: 24 * HOUR,
+    // Below the floor: a day is kept all the same.
+    retentionMs: HOUR,
   });
   assert.deepEqual(
     found.map((p) => [p.repoKey, p.canonicalDir, p.assigned, p.retentionMs, p.openWork.issueNumbers]),
     [
-      ["Acme/Gadgets", gadgets, false, 24 * HOUR, undefined],
-      ["acme-sprockets", join(root, "acme-sprockets", "_main"), false, 24 * HOUR, undefined],
+      ["ACME-Widgets", join(root, "ACME-Widgets", "_main"), false, UNASSIGNED_MIN_RETENTION_MS, undefined],
+      ["Acme/Gadgets", gadgets, false, UNASSIGNED_MIN_RETENTION_MS, undefined],
+      ["acme/gizmos", gizmos, false, UNASSIGNED_MIN_RETENTION_MS, undefined],
+      ["acme-sprockets", join(root, "acme-sprockets", "_main"), false, UNASSIGNED_MIN_RETENTION_MS, undefined],
     ],
   );
+  assert.equal(UNASSIGNED_MIN_RETENTION_MS, 24 * HOUR);
   assert.deepEqual(await findUnassignedProjects({ checkoutRootDir: join(root, "missing"), projects: [], retentionMs: HOUR }), []);
+});
+
+test("a claim is matched to a checkout by its directory, however the claim spells the repository", () => {
+  const claims = new Set([issueClaimKey("Acme/Widgets", 3), pullRequestClaimKey("acme/gadgets", 4)]);
+  assert.equal(isClaimedInDirectory(claims, "acme-widgets", "issue", 3), true);
+  assert.equal(isClaimedInDirectory(claims, "ACME-Gadgets", "pr", 4), true);
+  assert.equal(isClaimedInDirectory(claims, "acme-widgets", "pr", 3), false);
+  assert.equal(isClaimedInDirectory(claims, "acme-widgets", "issue", 30), false);
+  assert.equal(isClaimedInDirectory(claims, "acme-gizmos", "pr", 4), false);
 });
 
 test("the checkouts of a repository no longer worked here are removed once unused for the retention period, and its clone and branches are kept", async (t) => {
@@ -534,4 +558,52 @@ test("the checkouts of a repository no longer worked here are removed once unuse
   }
   assert.equal(git(canonical, "rev-parse", "refs/heads/shipyard/issue-7"), unpushed);
   assert.equal(git(canonical, "worktree", "list", "--porcelain").includes(join(projectDir, "issue-7")), false);
+});
+
+test("a checkout of a repository no longer worked here is looked at again just before it goes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "shipyard-reaper-recheck-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // No clone, so each repository is known only by its directory's name.
+  const sprockets = join(root, "acme-sprockets");
+  const cogs = join(root, "acme-cogs");
+  for (const dir of [join(sprockets, "issue-1"), join(sprockets, "issue-2"), join(sprockets, "issue-3"), join(cogs, "issue-5")]) {
+    await mkdir(dir, { recursive: true });
+    await backdate([dir], 48 * HOUR);
+  }
+  const claimedActions = new Set<string>();
+  let cogsWorkedAgain = false;
+  const removed: Array<[string, string]> = [];
+  const report = await runCheckoutReaper({
+    projects: [],
+    checkoutRootDir: root,
+    minFreeBytes: 0,
+    unassignedRetentionMs: 24 * HOUR,
+    currentProjectDirs: () => (cogsWorkedAgain ? [cogs] : []),
+    claimedActions,
+    reservations: new Set(),
+    dryRun: false,
+    readFreeBytes: async () => 100 * GB,
+    measureBytes: async (dir) => {
+      // While the pass runs: acme/cogs is assigned back; an engine claims issue 2
+      // under the repository's own name, which the directory's name is not; and
+      // something starts work in issue-3.
+      if (dir === join(cogs, "issue-5")) cogsWorkedAgain = true;
+      if (dir === join(sprockets, "issue-2")) claimedActions.add(issueClaimKey("acme/sprockets", 2));
+      if (dir === join(sprockets, "issue-3")) await backdate([dir], 0);
+      return 0;
+    },
+    remove: async (canonical, dir) => { removed.push([canonical, dir]); },
+  });
+  assert.deepEqual(
+    report.outcomes.map((o) => [o.checkout.repoKey, o.checkout.name, o.status]),
+    [
+      ["acme-cogs", "issue-5", "reassigned"],
+      ["acme-sprockets", "issue-1", "removed"],
+      ["acme-sprockets", "issue-2", "claimed"],
+      ["acme-sprockets", "issue-3", "used-since"],
+    ],
+  );
+  assert.deepEqual(removed, [[join(sprockets, "_main"), join(sprockets, "issue-1")]]);
+  assert.match(describeRemovalOutcome(report.outcomes[0]!, Date.now()), /came to be worked here again/);
+  assert.match(describeRemovalOutcome(report.outcomes[3]!, Date.now()), /something used it while this pass ran/);
 });

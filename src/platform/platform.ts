@@ -36,7 +36,7 @@ export interface Platform {
 export interface PlatformSettings {
   /** The commit this function was deployed from; null when it was applied by hand. */
   release: string | null;
-  /** https://shipyard.outrightmental.com: what a machine enrolled now is given, and where a GitHub App connected now is pointed */
+  /** https://yard.outrightmental.com: what a machine enrolled now is given, and where a GitHub App connected now is pointed */
   publicUrl: string;
   /** wss://ws.shipyard.outright.io */
   publicWs: string;

@@ -64,7 +64,7 @@ provider "aws" {
 variable "console_host" {
   description = "Where a person opens the console, in the outrightmental.com zone. Outright Mental ID sends a sign-in back to this host and no other (https://<host>/auth/callback, registered there), and a machine enrolled from now on is given it as its platform's address. It was shipyard.outright.io until the move of 2026-12."
   type        = string
-  default     = "shipyard.outrightmental.com"
+  default     = "yard.outrightmental.com"
 }
 
 variable "service_host" {

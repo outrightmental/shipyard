@@ -30,7 +30,7 @@ export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
 export interface Enrollment {
   memberId: string;
   name: string;
-  /** https://shipyard.outrightmental.com; a machine enrolled before 2026-12 holds https://shipyard.outright.io, which still answers */
+  /** https://yard.outrightmental.com; a machine enrolled before 2026-12 holds https://shipyard.outright.io, which still answers */
   platformUrl: string;
   /** wss://ws.shipyard.outright.io */
   wsUrl: string;

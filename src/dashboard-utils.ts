@@ -72,19 +72,22 @@ export interface LifecyclePair {
    */
   needsRebase?: true;
   /**
-   * Set while Shipyard has halted the work and waits for a person (see the
-   * `halted` session phase): it ran `MAX_AGENT_RUNS` agent sessions on it, or
-   * a run to fix its checks or conflicts pushed nothing while they still
-   * stand. An error that needs a person: the inbox lists it with a link.
-   */
-  halted?: HaltState;
-  /**
    * Set while a PR's checks are failing and wait on a person: Shipyard tried
    * to fix them on this commit and pushed nothing, so it does not try again
    * until the branch has a new commit or the PR a comment from a person.
-   * Never set together with `halted`, which already says the PR needs one.
    */
   checksNeedPerson?: true;
+  /**
+   * Set while Shipyard has halted the work at its run limit (`MAX_AGENT_RUNS`)
+   * and waits for a person (see the `halted` session phase). An error that
+   * needs a person: the inbox lists it, with a link to GitHub, where a comment
+   * or a push resumes it.
+   */
+  halted?: HaltState;
+}
+
+function haltOf(halted: HaltState | undefined): { halted?: HaltState } {
+  return halted ? { halted } : {};
 }
 
 function phaseSortPriority(phase: string, isBlocked: boolean): number {
@@ -122,15 +125,6 @@ export function broadcastLifecycleUpdate(
     return awaitsHumanReview(pr, snapshot, projectModeEnabled) ? { awaitingReview: true } : {};
   };
 
-  // What Shipyard has stopped on and waits for a person about, if anything: a
-  // halt, or failing checks its fix on this commit changed nothing in. A halt
-  // says it all, so a halted PR gets no second card for its checks.
-  const haltOf = (pr: PullRequest): { halted?: HaltState; checksNeedPerson?: true } => {
-    const halted = pullRequestHalt(pr, snapshot);
-    if (halted) return { halted };
-    return pullRequestChecksNeedPerson(pr, snapshot) ? { checksNeedPerson: true } : {};
-  };
-
   // Pair each open PR with its closing issues (falling back to linked issues)
   for (const pr of snapshot.pullRequests) {
     const issueNums =
@@ -158,7 +152,9 @@ export function broadcastLifecycleUpdate(
         ...(!completedIssueNumbers.has(issueNumber) && approvalOf(pr)),
         ...(!completedIssueNumbers.has(issueNumber) &&
           pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
-        ...(!completedIssueNumbers.has(issueNumber) && haltOf(pr)),
+        ...(!completedIssueNumbers.has(issueNumber) &&
+          pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
+        ...(!completedIssueNumbers.has(issueNumber) && haltOf(pullRequestHalt(pr, snapshot))),
       });
     }
   }
@@ -185,7 +181,8 @@ export function broadcastLifecycleUpdate(
       ...(isManualPullRequest(pr) && { disabled: true }),
       ...approvalOf(pr),
       ...(pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
-      ...haltOf(pr),
+      ...(pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
+      ...haltOf(pullRequestHalt(pr, snapshot)),
     });
   }
 
@@ -210,10 +207,7 @@ export function broadcastLifecycleUpdate(
         pr: null,
         prPhase: planningIssueNumbers.has(issue.number) ? "planning" : "absent",
         colorIndex: issue.number % 6,
-        ...((): { halted?: HaltState } => {
-          const halted = issueHalt(issue, snapshot);
-          return halted ? { halted } : {};
-        })(),
+        ...haltOf(issueHalt(issue, snapshot)),
         ...(blockedIssueNumbers[issue.number] !== undefined && {
           blockedByIssueNumbers: blockedIssueNumbers[issue.number],
         }),

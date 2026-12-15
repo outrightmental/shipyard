@@ -1,7 +1,6 @@
 import type {
   AgentSession,
   AgentSessionPhase,
-  HaltReason,
   Issue,
   OrchestratorAction,
   OrchestratorPlan,
@@ -34,11 +33,13 @@ export interface ProjectModeConfig {
 
 /**
  * The most agent runs Shipyard spends on one piece of work (an issue and its
- * PR) before it stops and waits for a person. An agent run is one Claude
- * session: implementing, self-reviewing, fixing checks or resolving conflicts.
- * A piece of work that has not finished in this many runs is not going to
- * finish by running more: mailbot#116 ran past 2,500, a minute apart, each one
- * looking at the same red check that only a person could clear.
+ * PR) before it halts and waits for a person, whatever the runs were for. An
+ * agent run is one Claude session: implementing, self-reviewing, fixing checks
+ * or resolving conflicts. Work that has not finished in this many runs will not
+ * finish by running more. mailbot#116 ran past 2,500, a minute apart, each one
+ * looking at the same red check that only a person could clear; the
+ * no-progress rule (`checksFixWouldRepeat`) now catches that case early, and
+ * this limit is the backstop for every loop no rule foresaw.
  */
 export const MAX_AGENT_RUNS = 100;
 
@@ -56,7 +57,7 @@ function latestHalt(sessions: readonly AgentSession[]): AgentSession | undefined
 
 /**
  * Agent runs among `sessions` since the latest halt, or all of them when the
- * work was never halted: resuming a halted piece of work gives it a fresh
+ * work was never halted: a person resuming halted work gives it a fresh
  * `MAX_AGENT_RUNS`. Failed runs count too: a run that fails every time burns
  * as much as one that succeeds.
  */
@@ -71,10 +72,7 @@ export function countAgentRuns(sessions: readonly AgentSession[]): number {
   ).length;
 }
 
-/**
- * Whether a person has answered a halted PR: commented on it since the halt,
- * or pushed to its branch.
- */
+/** Whether a person has answered a halted PR: commented on it, or pushed to its branch. */
 function pullRequestResumed(pullRequest: PullRequest, halt: AgentSession): boolean {
   if (pullRequest.hasNewCommentsSinceLastRead) return true;
   const haltedAt = halt.result?.pullRequestHeadSha;
@@ -92,24 +90,19 @@ function issueResumed(issue: Issue, halt: AgentSession): boolean {
 
 /** Where a halted piece of work stands, for the dashboard. */
 export interface HaltState {
-  reason: HaltReason;
   agentRuns: number;
   /** ISO time Shipyard halted it. */
   haltedAt: string;
 }
 
 function haltStateOf(halt: AgentSession): HaltState {
-  return {
-    reason: halt.result?.haltReason ?? "run-limit",
-    agentRuns: halt.result?.agentRuns ?? 0,
-    haltedAt: halt.updatedAt,
-  };
+  return { agentRuns: halt.result?.agentRuns ?? MAX_AGENT_RUNS, haltedAt: halt.updatedAt };
 }
 
 /**
- * Whether an open PR is halted (see the `halted` phase): Shipyard stopped
- * working it and plans nothing for it until a person comments on it or pushes
- * to its branch. The dashboard draws it as an error that needs a person.
+ * Whether an open PR is halted at the run limit (see the `halted` phase):
+ * Shipyard plans nothing for it until a person comments on it or pushes to its
+ * branch. The dashboard draws it as an error that needs a person.
  *
  * Mirrors the halt rule in `planPullRequestAction`. A `manual` PR is a
  * person's already, so it is never reported halted.
@@ -131,8 +124,8 @@ export function pullRequestHalt(
 }
 
 /**
- * Whether an open issue with no PR is halted, the way `pullRequestHalt` says
- * it of a PR. A person resumes it by commenting on, editing or relabelling it.
+ * Whether an open issue with no PR is halted, the way `pullRequestHalt` says it
+ * of a PR. A person resumes it by commenting on, editing or relabelling it.
  */
 export function issueHalt(
   issue: Issue,
@@ -631,7 +624,8 @@ const AGENT_RUN_ACTIONS: ReadonlySet<OrchestratorAction["type"]> = new Set([
  * The next action for an open PR, held to `MAX_AGENT_RUNS`: when the next
  * step would run an agent and the work has already had its limit of runs, it
  * halts instead. Steps that run no agent (a squash-merge, a review request)
- * go ahead, and a PR parked waiting on a person stays parked, not halted.
+ * go ahead, and a PR parked waiting on a person or its checks stays parked,
+ * not halted.
  */
 function planPullRequestAction(
   pullRequest: PullRequest,
@@ -659,7 +653,6 @@ function planPullRequestAction(
     issueNumber: action.issueNumber,
     pullRequestNumber: pullRequest.number,
     pullRequestHeadSha: pullRequest.headSha,
-    reason: "run-limit",
     agentRuns,
   };
 }
@@ -680,8 +673,8 @@ function planNextPullRequestAction(
     return undefined;
   }
 
-  // Halted: nothing is planned until a person answers. Once they have, the
-  // work carries on from where it stood before the halt.
+  // Halted at the run limit: nothing is planned until a person answers. Once
+  // they have, the work carries on from where it stood before the halt.
   const latestOfAll = getLatestCompletedSession(sessionsOnWork);
   if (latestOfAll?.phase === "halted" && !pullRequestResumed(pullRequest, latestOfAll)) {
     return undefined;
@@ -708,35 +701,8 @@ function planNextPullRequestAction(
     return { ...action, issueNumber: actionIssueNumber };
   }
 
-  function haltAction(reason: HaltReason, agentRuns: number): OrchestratorAction {
-    return withIssueNumber({
-      type: "halt",
-      pullRequestNumber: pullRequest.number,
-      pullRequestHeadSha: pullRequest.headSha,
-      reason,
-      agentRuns,
-    });
-  }
-
-  const agentRuns = countAgentRuns(sessionsOnWork);
-
-  // The last run, which nothing has followed (not even a halt a person has
-  // since answered), tried to fix what is still wrong on this very commit and
-  // pushed nothing. Another run would see exactly what it saw — unless a
-  // person has commented since it read the PR's comments: that comment goes
-  // to one more run, the way a comment on a halted PR does.
-  const lastRunMadeNoProgress =
-    !pullRequest.hasNewCommentsSinceLastRead &&
-    latestOfAll !== undefined &&
-    latestOfAll === latestCompletedSession &&
-    latestCompletedSession.result?.noCommitsPushed === true &&
-    latestCompletedSession.result.pullRequestHeadSha === pullRequest.headSha;
-
   // Merge conflicts take priority over the normal self-review/merge flow.
   if (pullRequest.hasMergeConflicts) {
-    if (lastRunMadeNoProgress && latestCompletedSession?.phase === "resolve-conflicts") {
-      return haltAction("conflicts-unresolved", agentRuns);
-    }
     return withIssueNumber({
       type: "resolve-conflicts",
       pullRequestNumber: pullRequest.number,
@@ -747,13 +713,6 @@ function planNextPullRequestAction(
   // Status-check gate: never advance to merge while checks are failing or
   // still running; also block self-review after code-changing phases.
   const mergeGateAction = ((): OrchestratorAction | undefined | "proceed" => {
-    if (
-      lastRunMadeNoProgress &&
-      latestCompletedSession?.phase === "address-failing-checks" &&
-      pullRequest.checksStatus === "failure"
-    ) {
-      return haltAction("checks-unfixed", agentRuns);
-    }
     if (pullRequest.checksStatus === "failure") {
       // Shipyard's fix for these checks on this commit pushed nothing: the PR
       // waits for a person, not for the same fix again.
@@ -1174,14 +1133,7 @@ export function buildPlan(
     );
     actions.push(
       agentRuns >= MAX_AGENT_RUNS
-        ? {
-            type: "halt",
-            issueNumber: issue.number,
-            pullRequestNumber: undefined,
-            pullRequestHeadSha: undefined,
-            reason: "run-limit",
-            agentRuns,
-          }
+        ? { type: "halt", issueNumber: issue.number, pullRequestNumber: undefined, pullRequestHeadSha: undefined, agentRuns }
         : { type: "start-implementation", issueNumber: issue.number },
     );
   }

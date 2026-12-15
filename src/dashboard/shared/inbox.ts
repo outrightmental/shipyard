@@ -4,7 +4,7 @@ import { formatBytes, formatDuration } from './format.js';
 import type { IssueColor } from './issue-colors.js';
 import { approveKey, type ApproveButtonStep, type ApproveTarget } from './pill-approval.js';
 import type { KeepAwakeStatus } from './keep-awake.js';
-import { actionVerb, haltBrief, STAGES, type StatusTone, type WorkView } from './work-view.js';
+import { actionVerb, STAGES, type StatusTone, type WorkView } from './work-view.js';
 
 /**
  * The inbox: everything on the dashboard that is waiting on a person, in one
@@ -24,8 +24,8 @@ import { actionVerb, haltBrief, STAGES, type StatusTone, type WorkView } from '.
  *   starts it (#246).
  * - `approval`: a PR parked by the `review` label, to approve and merge here
  *   (#274), and every approval under way until its PR has merged (#276, #278).
- * - `halted`: work Shipyard stopped on and will not touch again until a person
- *   answers on GitHub: it hit its limit of agent runs, or a fix pushed nothing.
+ * - `halted`: work Shipyard stopped at its run limit (`MAX_AGENT_RUNS` agent
+ *   runs) and will not touch again until a person answers on GitHub.
  * - `review`: a PR Shipyard has asked a person to review on GitHub (Project SDLC).
  * - `failure`: an action an engine ran that failed, until an engine takes the
  *   work up again, an action on it succeeds (#57), or the card is dismissed.
@@ -171,6 +171,46 @@ function approvalCards(works: readonly WorkView[]): InboxCard[] {
 }
 
 /**
+ * A card for every piece of work Shipyard has halted at its run limit. An
+ * alarm, not a notice: it stays until a person answers on GitHub, which is
+ * where its button goes.
+ */
+function haltedCards(works: readonly WorkView[]): InboxCard[] {
+  const cards: InboxCard[] = [];
+  for (const work of works) {
+    const halted = work.pair.halted;
+    if (!halted || work.engine || work.pair.disabled) continue;
+    const pr = work.pair.pr;
+    const issue = work.pair.issue;
+    const href = pr && work.prUrl ? work.prUrl : work.issueUrl;
+    const what = pr && work.prUrl ? `PR #${pr.number}` : issue ? `issue #${issue.number}` : 'it';
+    cards.push({
+      id: `halted:${work.key}@${halted.haltedAt}`,
+      source: 'halted',
+      workKey: work.key,
+      color: work.hue,
+      accent: 'alarm',
+      eyebrow: 'Halted: it needs you',
+      repo: work.repo,
+      title: pr ? pullRequestTitle(work) : work.title,
+      facts: pr ? pullRequestFacts(work) : [],
+      line: { text: `${halted.agentRuns} agent runs without finishing. Shipyard does nothing more until you answer`, tone: 'problem' },
+      action: href
+        ? {
+            type: 'open',
+            href,
+            label: `Open ${what}`,
+            hint: `Comment on ${what} to tell Shipyard what to do, or push to its branch, and Shipyard resumes; label it manual to keep Shipyard off it`,
+          }
+        : null,
+      links: workLinks(work).filter((link) => link.href !== href),
+      dismissible: false,
+    });
+  }
+  return cards;
+}
+
+/**
  * A card for every PR Shipyard has asked a person to review on GitHub, and for
  * every PR whose failing checks Shipyard has stopped trying to fix on their
  * commit, because its fix pushed nothing.
@@ -179,6 +219,7 @@ function reviewCards(works: readonly WorkView[]): InboxCard[] {
   const cards: InboxCard[] = [];
   for (const work of works) {
     const pr = work.pair.pr;
+    if (work.pair.halted) continue;
     if (pr && work.prUrl && work.pair.checksNeedPerson === true && pr.checksStatus === 'failure' && !work.pair.disabled && !work.engine) {
       cards.push({
         id: `checks:${work.key}`,
@@ -221,45 +262,6 @@ function reviewCards(works: readonly WorkView[]): InboxCard[] {
         hint: `Open PR #${pr.number} on GitHub: Shipyard carries on once it is merged, commented on or returned to draft`,
       },
       links: workLinks(work).filter((link) => link.href !== work.prUrl),
-      dismissible: false,
-    });
-  }
-  return cards;
-}
-
-/**
- * A card for every piece of work Shipyard has halted. An error, not a notice: it
- * stays until a person answers on GitHub, which is where its button goes.
- */
-function haltedCards(works: readonly WorkView[]): InboxCard[] {
-  const cards: InboxCard[] = [];
-  for (const work of works) {
-    const halted = work.pair.halted;
-    if (!halted || work.engine) continue;
-    const pr = work.pair.pr;
-    const issue = work.pair.issue;
-    const href = pr && work.prUrl ? work.prUrl : work.issueUrl;
-    const what = pr && work.prUrl ? `PR #${pr.number}` : issue ? `issue #${issue.number}` : 'it';
-    cards.push({
-      id: `halted:${work.key}@${halted.haltedAt}`,
-      source: 'halted',
-      workKey: work.key,
-      color: work.hue,
-      accent: 'alarm',
-      eyebrow: 'Halted: needs you',
-      repo: work.repo,
-      title: pr ? pullRequestTitle(work) : work.title,
-      facts: pr ? pullRequestFacts(work) : [],
-      line: { text: `${haltBrief(halted)}. Shipyard does nothing more until you answer`, tone: 'problem' },
-      action: href
-        ? {
-            type: 'open',
-            href,
-            label: `Open ${what}`,
-            hint: `Comment on ${what} to tell Shipyard what to do, or push to its branch, and Shipyard resumes; label it manual to keep Shipyard off it`,
-          }
-        : null,
-      links: workLinks(work).filter((link) => link.href !== href),
       dismissible: false,
     });
   }

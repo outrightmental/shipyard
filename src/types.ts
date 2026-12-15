@@ -139,23 +139,13 @@ export type AgentSessionPhase =
    */
   | "rebase-needed"
   /**
-   * Shipyard stopped working this PR (or issue) and waits for a person: it ran
-   * `MAX_AGENT_RUNS` agent sessions on it without finishing, or an agent run to
-   * fix failing checks or conflicts pushed nothing while they still stand, so
-   * the next run would see exactly what this one saw. Recorded by the `halt`
-   * action, with one comment saying why. Nothing more is planned until a person
-   * comments on the PR (or touches the issue) or pushes to its branch.
+   * Shipyard stopped working this PR (or issue) at its run limit and waits for
+   * a person: it had run `MAX_AGENT_RUNS` agent sessions on the work without
+   * finishing it. Recorded by the `halt` action, with one comment saying so.
+   * Nothing more is planned until a person comments on the PR (or touches the
+   * issue) or pushes to its branch.
    */
   | "halted";
-
-/** Why Shipyard halted a piece of work: see the `halted` phase. */
-export type HaltReason =
-  /** `MAX_AGENT_RUNS` agent sessions ran without the work finishing. */
-  | "run-limit"
-  /** Fixing the failing checks pushed nothing, and they still fail on the same commit. */
-  | "checks-unfixed"
-  /** Resolving the conflicts pushed nothing, and the PR still conflicts. */
-  | "conflicts-unresolved";
 
 export type AgentSessionStatus = "in_progress" | "completed" | "failed";
 
@@ -177,8 +167,6 @@ export interface AgentSessionResult {
    * branch. False when the review found nothing to change.
    */
   madeChanges?: boolean;
-  /** For a `halted` session: why Shipyard stopped. */
-  haltReason?: HaltReason;
   /** For a `halted` session: how many agent runs the work had taken. */
   agentRuns?: number;
 }
@@ -247,15 +235,15 @@ export type OrchestratorAction =
     }
   | {
       /**
-       * Stop and wait for a person: record a `halted` session and say why in
-       * one comment on the PR (or the issue, when there is no PR). Runs no agent.
+       * Stop at the run limit and wait for a person: record a `halted` session
+       * and say so in one comment on the PR (or the issue, when there is no
+       * PR). Runs no agent.
        */
       type: "halt";
       issueNumber: number | undefined;
       /** Undefined when the work has no PR yet. */
       pullRequestNumber: number | undefined;
       pullRequestHeadSha: string | undefined;
-      reason: HaltReason;
       /** Agent runs the work has taken since it was last resumed. */
       agentRuns: number;
     };

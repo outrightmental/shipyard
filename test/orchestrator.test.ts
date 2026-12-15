@@ -554,10 +554,9 @@ test("a failing-checks fix that pushed nothing is not tried again on the same co
   });
   const actionsFor = (snapshot: RepositorySnapshot) => buildPlan(snapshot, 3).actions.map((a) => a.type);
 
-  // Not tried again: the same commit, and its fix pushed nothing. The work
-  // halts for a person (see test/halt.test.ts), and plans nothing after.
+  // Waits: the same commit, and its fix pushed nothing.
   const parked = snapshotWith({}, [fixPushedNothing]);
-  assert.deepEqual(actionsFor(parked), ["halt"]);
+  assert.deepEqual(actionsFor(parked), []);
   assert.equal(pullRequestChecksNeedPerson(parked.pullRequests[0]!, parked), true);
 
   // Taken up again by a new commit, or a comment from a person.

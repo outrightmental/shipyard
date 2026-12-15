@@ -722,11 +722,11 @@ test("the activity drawer renders nothing of the log until it is opened", () => 
 
 // ── halted ───────────────────────────────────────────────────────────────────
 
-test("halted: an alarm card, first after the machine's own, opening the PR on GitHub", () => {
-  const halted = { reason: "run-limit" as const, agentRuns: 100, haltedAt: "2026-12-15T00:00:00.000Z" };
-  const state = stateWith([ready(1, 10, { halted }, { checksStatus: "failure" }), parked(2, 20)]);
+test("halted: one alarm card, first after the machine's own, opening the PR on GitHub", () => {
+  const halted = { agentRuns: 100, haltedAt: "2026-12-15T00:00:00.000Z" };
+  const state = stateWith([ready(1, 10, { halted, checksNeedPerson: true }, { checksStatus: "failure" }), parked(2, 20)]);
   const cards = buildInbox(inputFor(state));
-  assert.deepEqual(cards.map((card) => card.source), ["halted", "approval"]);
+  assert.deepEqual(cards.map((card) => card.source), ["halted", "approval"], "no second card for its checks");
   const [card] = cards;
   assert.equal(card?.accent, "alarm");
   assert.equal(card?.dismissible, false);
@@ -737,10 +737,10 @@ test("halted: an alarm card, first after the machine's own, opening the PR on Gi
 });
 
 test("halted: the work says so as an error, and is not drawn as waiting on a review", () => {
-  const halted = { reason: "checks-unfixed" as const, agentRuns: 3, haltedAt: "2026-12-15T00:00:00.000Z" };
-  const [work] = workViews(stateWith([ready(1, 10, { halted }, { checksStatus: "failure" })]), NOW);
+  const halted = { agentRuns: 100, haltedAt: "2026-12-15T00:00:00.000Z" };
+  const [work] = workViews(stateWith([ready(1, 10, { halted })]), NOW);
   assert.equal(work?.activity, null);
   assert.equal(work?.level, "waiting");
   assert.equal(work?.status.signal, "error");
-  assert.match(work?.status.text ?? "", /^halted/);
+  assert.match(work?.status.text ?? "", /^halted after 100 agent runs/);
 });

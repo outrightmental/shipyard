@@ -90,7 +90,6 @@ import {
 } from "./dashboard-utils.js";
 import type {
   AgentSession,
-  HaltReason,
   OrchestratorAction,
   RepositorySnapshot,
 } from "./types.js";
@@ -492,19 +491,8 @@ function describeAction(
       return `Request human review on PR #${action.pullRequestNumber}${issueContext} (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`;
     case "halt":
       return action.pullRequestNumber !== undefined
-        ? `Halt PR #${action.pullRequestNumber}${issueContext} for a person: ${describeHaltReason(action.reason, action.agentRuns)} (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`
-        : `Halt issue #${action.issueNumber}${issueSuffix} for a person: ${describeHaltReason(action.reason, action.agentRuns)} (${action.issueNumber !== undefined ? gitHubClient.issueUrl(action.issueNumber) : "no issue"})`;
-  }
-}
-
-function describeHaltReason(reason: HaltReason, agentRuns: number): string {
-  switch (reason) {
-    case "run-limit":
-      return `${agentRuns} agent runs without finishing`;
-    case "checks-unfixed":
-      return "the failing checks were investigated, nothing was pushed, and they still fail";
-    case "conflicts-unresolved":
-      return "the conflicts were investigated, nothing was pushed, and they still stand";
+        ? `Halt PR #${action.pullRequestNumber}${issueContext} for a person after ${action.agentRuns} agent runs (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`
+        : `Halt issue #${action.issueNumber}${issueSuffix} for a person after ${action.agentRuns} agent runs${action.issueNumber !== undefined ? ` (${gitHubClient.issueUrl(action.issueNumber)})` : ""}`;
   }
 }
 

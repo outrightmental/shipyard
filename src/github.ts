@@ -1943,9 +1943,8 @@ export async function loadSnapshot(
   }
 
   // For PRs whose latest completed session is `request-review` — or an
-  // `approval` still waiting on its merge, a `halted` waiting on a person, or
-  // a failing-checks try parked on the commit it ended on — check for new
-  // human comments since
+  // `approval` still waiting on its merge, a failing-checks try parked on
+  // the commit it ended on, or a `halted` waiting on a person — check for new human comments since
   // the last-read timestamp. This drives the re-queue signal both in project
   // mode and for `review`-labelled work; in plain auto-merge mode no such
   // sessions exist, so the guard below skips every PR without extra API calls.

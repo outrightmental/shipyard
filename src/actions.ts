@@ -11,7 +11,6 @@ import type {
   AgentSessionPhase,
   AgentSessionResult,
   AgentSessionStatus,
-  HaltReason,
   Issue,
   OrchestratorAction,
   PullRequest,
@@ -337,22 +336,16 @@ export async function commentOnApproval(
   );
 }
 
-/** The one comment Shipyard posts when it halts a piece of work. */
-export function haltComment(reason: HaltReason, agentRuns: number, onPullRequest: boolean): string {
-  const why = (() => {
-    switch (reason) {
-      case "run-limit":
-        return `Shipyard has run ${agentRuns} agent sessions on this without finishing it, which is its limit (${MAX_AGENT_RUNS}).`;
-      case "checks-unfixed":
-        return "Shipyard investigated the failing checks and pushed nothing, and they still fail on the same commit. Running again would see exactly the same thing.";
-      case "conflicts-unresolved":
-        return "Shipyard tried to resolve the merge conflicts and pushed nothing, and the conflicts still stand.";
-    }
-  })();
+/** The one comment Shipyard posts when it halts a piece of work at the run limit. */
+export function haltComment(agentRuns: number, onPullRequest: boolean): string {
   const resume = onPullRequest
-    ? "Comment here to say what to do, and Shipyard resumes with your comment, or push to the branch. Label it `manual` to keep Shipyard off it."
-    : "Comment on this issue to say what to do, and Shipyard resumes. Label it `manual` to keep Shipyard off it.";
-  return `**Halted: this needs a person.** ${why}\n\nShipyard will do nothing more here until someone answers. ${resume}`;
+    ? "Comment here to say what to do and Shipyard resumes, handing your comment to the next run; pushing to the branch resumes it too."
+    : "Comment on this issue to say what to do, and Shipyard resumes.";
+  return (
+    `**Halted: this needs a person.** Shipyard has run ${agentRuns} agent sessions on this without finishing it, ` +
+    `which is its limit (${MAX_AGENT_RUNS}). It will do nothing more here until someone answers.\n\n` +
+    `${resume} Label it \`manual\` to keep Shipyard off it.`
+  );
 }
 
 export interface ExecuteActionResult {
@@ -806,7 +799,8 @@ export async function executeAction(
     }
 
     case "halt": {
-      const body = haltComment(action.reason, action.agentRuns, action.pullRequestNumber !== undefined);
+      const onPullRequest = action.pullRequestNumber !== undefined;
+      const body = haltComment(action.agentRuns, onPullRequest);
       if (action.pullRequestNumber !== undefined) {
         // Read from now on: a person's comment after this one resumes the PR.
         await sessionStore.setLastReadCommentAt?.(action.pullRequestNumber, new Date().toISOString());
@@ -821,7 +815,6 @@ export async function executeAction(
         status: "completed",
         result: {
           ...(action.pullRequestHeadSha !== undefined && { pullRequestHeadSha: action.pullRequestHeadSha }),
-          haltReason: action.reason,
           agentRuns: action.agentRuns,
         },
       });

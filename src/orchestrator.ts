@@ -1,5 +1,6 @@
 import type {
   AgentSession,
+  AgentSessionPhase,
   Issue,
   OrchestratorAction,
   OrchestratorPlan,
@@ -28,6 +29,114 @@ export interface ProjectModeConfig {
   projectNumber: number;
   /** GitHub login(s) to request review from when work is ready. */
   reviewers: string[];
+}
+
+/**
+ * The most agent runs Shipyard spends on one piece of work (an issue and its
+ * PR) before it halts and waits for a person, whatever the runs were for. An
+ * agent run is one Claude session: implementing, self-reviewing, fixing checks
+ * or resolving conflicts. Work that has not finished in this many runs will not
+ * finish by running more. mailbot#116 ran past 2,500, a minute apart, each one
+ * looking at the same red check that only a person could clear; the
+ * no-progress rule (`checksFixWouldRepeat`) now catches that case early, and
+ * this limit is the backstop for every loop no rule foresaw.
+ */
+export const MAX_AGENT_RUNS = 100;
+
+const AGENT_RUN_PHASES: ReadonlySet<AgentSessionPhase> = new Set([
+  "implementation",
+  "self-review",
+  "address-failing-checks",
+  "resolve-conflicts",
+]);
+
+/** The latest `halted` session among `sessions`, if any. */
+function latestHalt(sessions: readonly AgentSession[]): AgentSession | undefined {
+  return getLatestCompletedSession(sessions.filter((session) => session.phase === "halted"));
+}
+
+/**
+ * Agent runs among `sessions` since the latest halt, or all of them when the
+ * work was never halted: a person resuming halted work gives it a fresh
+ * `MAX_AGENT_RUNS`. Failed runs count too: a run that fails every time burns
+ * as much as one that succeeds.
+ */
+export function countAgentRuns(sessions: readonly AgentSession[]): number {
+  const halt = latestHalt(sessions);
+  const since = halt ? Date.parse(halt.updatedAt) : Number.NEGATIVE_INFINITY;
+  return sessions.filter(
+    (session) =>
+      AGENT_RUN_PHASES.has(session.phase) &&
+      session.status !== "in_progress" &&
+      Date.parse(session.createdAt) > since,
+  ).length;
+}
+
+/** Whether a person has answered a halted PR: commented on it, or pushed to its branch. */
+function pullRequestResumed(pullRequest: PullRequest, halt: AgentSession): boolean {
+  if (pullRequest.hasNewCommentsSinceLastRead) return true;
+  const haltedAt = halt.result?.pullRequestHeadSha;
+  return haltedAt !== undefined && haltedAt !== pullRequest.headSha;
+}
+
+/**
+ * Whether a person has touched a halted issue since the halt: commented on it,
+ * edited or relabelled it. Shipyard's own comment on the halt is posted before
+ * the halt is recorded, so it never counts.
+ */
+function issueResumed(issue: Issue, halt: AgentSession): boolean {
+  return Date.parse(issue.updatedAt) > Date.parse(halt.updatedAt);
+}
+
+/** Where a halted piece of work stands, for the dashboard. */
+export interface HaltState {
+  agentRuns: number;
+  /** ISO time Shipyard halted it. */
+  haltedAt: string;
+}
+
+function haltStateOf(halt: AgentSession): HaltState {
+  return { agentRuns: halt.result?.agentRuns ?? MAX_AGENT_RUNS, haltedAt: halt.updatedAt };
+}
+
+/**
+ * Whether an open PR is halted at the run limit (see the `halted` phase):
+ * Shipyard plans nothing for it until a person comments on it or pushes to its
+ * branch. The dashboard draws it as an error that needs a person.
+ *
+ * Mirrors the halt rule in `planPullRequestAction`. A `manual` PR is a
+ * person's already, so it is never reported halted.
+ */
+export function pullRequestHalt(
+  pullRequest: PullRequest,
+  snapshot: Pick<RepositorySnapshot, "agentSessions">,
+): HaltState | undefined {
+  if (pullRequest.state !== "open" || isManualPullRequest(pullRequest)) return undefined;
+  const sessions = getRelevantSessions(
+    snapshot.agentSessions,
+    pullRequest.linkedIssueNumbers,
+    pullRequest.number,
+  );
+  if (sessions.some(isActiveSession)) return undefined;
+  const latest = getLatestCompletedSession(sessions);
+  if (latest?.phase !== "halted" || pullRequestResumed(pullRequest, latest)) return undefined;
+  return haltStateOf(latest);
+}
+
+/**
+ * Whether an open issue with no PR is halted, the way `pullRequestHalt` says it
+ * of a PR. A person resumes it by commenting on, editing or relabelling it.
+ */
+export function issueHalt(
+  issue: Issue,
+  snapshot: Pick<RepositorySnapshot, "agentSessions">,
+): HaltState | undefined {
+  if (issue.state !== "open") return undefined;
+  const sessions = snapshot.agentSessions.filter((session) => session.issueNumber === issue.number);
+  if (sessions.some(isActiveSession)) return undefined;
+  const latest = getLatestCompletedSession(sessions);
+  if (latest?.phase !== "halted" || issueResumed(issue, latest)) return undefined;
+  return haltStateOf(latest);
 }
 
 const BLOCKED_BY_PATTERN = /\b(?:blocked by|depends on)\s*:?\s*#(\d+)\b/gi;
@@ -313,7 +422,7 @@ function getRelevantSessions(
     .sort((left, right) => Date.parse(left.updatedAt) - Date.parse(right.updatedAt));
 }
 
-function getLatestCompletedSession(agentSessions: AgentSession[]): AgentSession | undefined {
+function getLatestCompletedSession(agentSessions: readonly AgentSession[]): AgentSession | undefined {
   return [...agentSessions]
     .filter((session) => session.status === "completed")
     .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
@@ -515,10 +624,18 @@ function planPullRequestAction(
 ): OrchestratorAction | undefined {
   const primaryIssueNumber = issueNumbers[0];
 
-  const relevantSessions = getRelevantSessions(agentSessions, issueNumbers, pullRequest.number);
-  if (relevantSessions.some(isActiveSession)) {
+  const sessionsOnWork = getRelevantSessions(agentSessions, issueNumbers, pullRequest.number);
+  if (sessionsOnWork.some(isActiveSession)) {
     return undefined;
   }
+
+  // Halted at the run limit: nothing is planned until a person answers. Once
+  // they have, the work carries on from where it stood before the halt.
+  const latestOfAll = getLatestCompletedSession(sessionsOnWork);
+  if (latestOfAll?.phase === "halted" && !pullRequestResumed(pullRequest, latestOfAll)) {
+    return undefined;
+  }
+  const relevantSessions = sessionsOnWork.filter((session) => session.phase !== "halted");
 
   const latestCompletedSession = getLatestCompletedSession(relevantSessions);
   const completedSessionIssueNumber = latestCompletedSession?.issueNumber;
@@ -538,6 +655,17 @@ function planPullRequestAction(
     action: T,
   ): T & { issueNumber: number | undefined } {
     return { ...action, issueNumber: actionIssueNumber };
+  }
+
+  // The run limit comes before anything else an engine would be sent to do.
+  const agentRuns = countAgentRuns(sessionsOnWork);
+  if (latestCompletedSession?.phase !== "squash-merge" && agentRuns >= MAX_AGENT_RUNS) {
+    return withIssueNumber({
+      type: "halt",
+      pullRequestNumber: pullRequest.number,
+      pullRequestHeadSha: pullRequest.headSha,
+      agentRuns,
+    });
   }
 
   // Merge conflicts take priority over the normal self-review/merge flow.
@@ -915,6 +1043,11 @@ export function buildPlan(
       return false;
     }
 
+    // A halted issue waits for a person (see `issueHalt`).
+    if (issueHalt(issue, snapshot) !== undefined) {
+      return false;
+    }
+
     // In focus mode, only issues with the "focus" label are picked up.
     if (focusMode && !issue.labels.includes(FOCUS_LABEL)) {
       return false;
@@ -962,7 +1095,14 @@ export function buildPlan(
   });
 
   for (const issue of prioritizedEligibleIssues.slice(0, remainingCapacity)) {
-    actions.push({ type: "start-implementation", issueNumber: issue.number });
+    const agentRuns = countAgentRuns(
+      snapshot.agentSessions.filter((session) => session.issueNumber === issue.number),
+    );
+    actions.push(
+      agentRuns >= MAX_AGENT_RUNS
+        ? { type: "halt", issueNumber: issue.number, pullRequestNumber: undefined, pullRequestHeadSha: undefined, agentRuns }
+        : { type: "start-implementation", issueNumber: issue.number },
+    );
   }
 
   return { actions, blockedIssueNumbers, dependencyCycles };

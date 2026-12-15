@@ -50,6 +50,8 @@ export function pillActivity(
   // A PR whose merge was refused for a stale base is rebased next whatever its
   // checks say (#40): it waits on neither them nor a reviewer, but on an engine.
   if (pair.needsRebase) return null;
+  // Halted: it waits on a person, and says so as an error, not as a review.
+  if (pair.halted) return null;
   if (waitingOnChecks(pair)) return 'waiting-ci';
   if (pair.prPhase === 'review' && pair.approval !== 'approved') return 'review';
   return null;

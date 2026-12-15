@@ -20,6 +20,11 @@ export function actionResourceKey(action: OrchestratorAction): string {
   if (action.type === "start-implementation") {
     return `issue:${action.issueNumber}`;
   }
+  if (action.type === "halt") {
+    return action.pullRequestNumber === undefined
+      ? `issue:${action.issueNumber}`
+      : pullRequestResourceKey(action.pullRequestNumber);
+  }
   return pullRequestResourceKey(action.pullRequestNumber);
 }
 

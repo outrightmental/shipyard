@@ -2,9 +2,12 @@ import { globalEventEmitter, type EventEmitter } from "./event-emitter.js";
 import type { GitHubRateLimitHold } from "./github-rate-limit.js";
 import {
   awaitsHumanReview,
+  issueHalt,
   pullRequestChecksNeedPerson,
+  pullRequestHalt,
   pullRequestNeedsRebase,
   reviewApprovalState,
+  type HaltState,
   type ReviewApproval,
 } from "./orchestrator.js";
 import type { RepositorySnapshot, PullRequest, Issue, Commit } from "./types.js";
@@ -74,6 +77,17 @@ export interface LifecyclePair {
    * until the branch has a new commit or the PR a comment from a person.
    */
   checksNeedPerson?: true;
+  /**
+   * Set while Shipyard has halted the work at its run limit (`MAX_AGENT_RUNS`)
+   * and waits for a person (see the `halted` session phase). An error that
+   * needs a person: the inbox lists it, with a link to GitHub, where a comment
+   * or a push resumes it.
+   */
+  halted?: HaltState;
+}
+
+function haltOf(halted: HaltState | undefined): { halted?: HaltState } {
+  return halted ? { halted } : {};
 }
 
 function phaseSortPriority(phase: string, isBlocked: boolean): number {
@@ -140,6 +154,7 @@ export function broadcastLifecycleUpdate(
           pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
         ...(!completedIssueNumbers.has(issueNumber) &&
           pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
+        ...(!completedIssueNumbers.has(issueNumber) && haltOf(pullRequestHalt(pr, snapshot))),
       });
     }
   }
@@ -167,6 +182,7 @@ export function broadcastLifecycleUpdate(
       ...approvalOf(pr),
       ...(pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
       ...(pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
+      ...haltOf(pullRequestHalt(pr, snapshot)),
     });
   }
 
@@ -191,6 +207,7 @@ export function broadcastLifecycleUpdate(
         pr: null,
         prPhase: planningIssueNumbers.has(issue.number) ? "planning" : "absent",
         colorIndex: issue.number % 6,
+        ...haltOf(issueHalt(issue, snapshot)),
         ...(blockedIssueNumbers[issue.number] !== undefined && {
           blockedByIssueNumbers: blockedIssueNumbers[issue.number],
         }),

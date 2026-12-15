@@ -1,6 +1,7 @@
 import {
   buildMergedPullRequestBody,
   DEFAULT_CHECKS_TIMEOUT_MS,
+  MAX_AGENT_RUNS,
   REVIEW_LABEL,
   reviewApprovalState,
 } from "./orchestrator.js";
@@ -332,6 +333,18 @@ export async function commentOnApproval(
     checksPending
       ? "Approved on the Shipyard dashboard. Shipyard will squash-merge this PR once its checks pass."
       : "Approved on the Shipyard dashboard. Shipyard is squash-merging this PR.",
+  );
+}
+
+/** The one comment Shipyard posts when it halts a piece of work at the run limit. */
+export function haltComment(agentRuns: number, onPullRequest: boolean): string {
+  const resume = onPullRequest
+    ? "Comment here to say what to do and Shipyard resumes, handing your comment to the next run; pushing to the branch resumes it too."
+    : "Comment on this issue to say what to do, and Shipyard resumes.";
+  return (
+    `**Halted: this needs a person.** Shipyard has run ${agentRuns} agent sessions on this without finishing it, ` +
+    `which is its limit (${MAX_AGENT_RUNS}). It will do nothing more here until someone answers.\n\n` +
+    `${resume} Label it \`manual\` to keep Shipyard off it.`
   );
 }
 
@@ -781,6 +794,29 @@ export async function executeAction(
         phase: "squash-merge",
         status: "completed",
         result: { pullRequestBody: mergedBody },
+      });
+      return {};
+    }
+
+    case "halt": {
+      const onPullRequest = action.pullRequestNumber !== undefined;
+      const body = haltComment(action.agentRuns, onPullRequest);
+      if (action.pullRequestNumber !== undefined) {
+        // Read from now on: a person's comment after this one resumes the PR.
+        await sessionStore.setLastReadCommentAt?.(action.pullRequestNumber, new Date().toISOString());
+        await postAndRecordComment(gitHubClient, sessionStore, action.pullRequestNumber, body);
+      } else if (action.issueNumber !== undefined) {
+        await postAndRecordComment(gitHubClient, sessionStore, action.issueNumber, body);
+      }
+      await sessionStore.createSession({
+        issueNumber: action.issueNumber,
+        ...(action.pullRequestNumber !== undefined && { pullRequestNumber: action.pullRequestNumber }),
+        phase: "halted",
+        status: "completed",
+        result: {
+          ...(action.pullRequestHeadSha !== undefined && { pullRequestHeadSha: action.pullRequestHeadSha }),
+          agentRuns: action.agentRuns,
+        },
       });
       return {};
     }

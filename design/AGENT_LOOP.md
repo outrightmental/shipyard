@@ -138,6 +138,14 @@ Issues and PRs labeled `manual` are opted out of automated work:
 
 Shipyard creates the `manual` label in the repository on startup if it does not already exist.
 
+## The run limit: when Shipyard halts and waits for a person
+
+Shipyard runs at most `MAX_AGENT_RUNS` (100) agent sessions on one piece of work (an issue and its PR), whatever they were for: implementing, self-reviewing, fixing checks or resolving conflicts, failed runs included. Work that has not finished in a hundred runs will not finish in a hundred more. The no-progress rule for failing checks (`checksFixWouldRepeat`) catches the loop that ran outrightmental/mailbot#116 past 2,500 sessions; the limit is the backstop for every loop no rule foresaw.
+
+At the limit the planner plans `halt`, which runs no agent. It posts one comment saying so and how to resume, and records a `halted` session. A halted PR plans nothing and holds no engine's worth of capacity. The dashboard draws the work as an error, and the inbox lists it as an alarm card whose button opens it on GitHub.
+
+A person resumes it from GitHub. On a PR, they comment (the comment is handed to the next run) or push to its branch. On an issue with no PR, they comment on, edit or relabel the issue. The count starts again from the halt. Labelling it `manual` keeps Shipyard off it for good.
+
 ## Closing-reference behavior
 
 The loop collects issue references from:

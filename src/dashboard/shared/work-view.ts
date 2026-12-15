@@ -202,6 +202,7 @@ export function workStatus(params: {
   // Merged is an outcome nobody has to act on; manual is blocked by being manual.
   if (pair.disabled) return { text: 'manual — Shipyard leaves it to you', tone: 'plain', signal: 'blocked', brief: 'manual' };
   if (pair.prPhase === 'completed') return { text: 'merged', tone: 'plain', signal: null };
+  if (pair.halted) return { text: `halted — ${haltBrief(pair.halted)}; needs you`, tone: 'problem', signal: 'error', brief: 'halted' };
   if (pair.prPhase === 'inactive') return { text: pair.projectStatus || 'out of the queue', tone: 'plain', signal: null };
   if (failure) {
     // Shipyard retries a failed action by itself, so this says so; the error is
@@ -246,6 +247,15 @@ export function workStatus(params: {
     return { text: 'checks failing — an engine fixes them next', tone: 'problem', signal: 'error', brief: 'checks failing' };
   }
   return { text: dark ? 'shut down' : 'draft — waiting for an engine', tone: 'plain', signal: null, routine: true };
+}
+
+/** Why Shipyard halted a piece of work, in a few words. */
+export function haltBrief(halted: NonNullable<LifecyclePair['halted']>): string {
+  switch (halted.reason) {
+    case 'run-limit': return `${halted.agentRuns} agent runs without finishing`;
+    case 'checks-unfixed': return 'its checks fail and the fix pushed nothing';
+    case 'conflicts-unresolved': return 'its conflicts stand and the fix pushed nothing';
+  }
 }
 
 /**
@@ -362,6 +372,7 @@ export function workGlyph(
     case 'review': return 'eye';
   }
   if (work.pair.prPhase === 'completed') return 'merged';
+  if (work.pair.halted) return 'failing';
   if (work.pair.approval === 'approved' || work.approval.approved) return 'approved';
   // Rebased next whatever its checks say (#40), so no cross for them.
   if (work.pair.needsRebase) return null;

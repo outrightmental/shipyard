@@ -85,6 +85,7 @@ import {
 } from "./dashboard-utils.js";
 import type {
   AgentSession,
+  HaltReason,
   OrchestratorAction,
   RepositorySnapshot,
 } from "./types.js";
@@ -484,6 +485,21 @@ function describeAction(
       return `Resolve merge conflicts in PR #${action.pullRequestNumber}${issueContext} via Claude (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`;
     case "request-review":
       return `Request human review on PR #${action.pullRequestNumber}${issueContext} (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`;
+    case "halt":
+      return action.pullRequestNumber !== undefined
+        ? `Halt PR #${action.pullRequestNumber}${issueContext} for a person: ${describeHaltReason(action.reason, action.agentRuns)} (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`
+        : `Halt issue #${action.issueNumber}${issueSuffix} for a person: ${describeHaltReason(action.reason, action.agentRuns)} (${action.issueNumber !== undefined ? gitHubClient.issueUrl(action.issueNumber) : "no issue"})`;
+  }
+}
+
+function describeHaltReason(reason: HaltReason, agentRuns: number): string {
+  switch (reason) {
+    case "run-limit":
+      return `${agentRuns} agent runs without finishing`;
+    case "checks-unfixed":
+      return "the failing checks were investigated, nothing was pushed, and they still fail";
+    case "conflicts-unresolved":
+      return "the conflicts were investigated, nothing was pushed, and they still stand";
   }
 }
 
@@ -1226,7 +1242,7 @@ async function runEngine(
           type: action.type,
           issueNumber: action.issueNumber ?? null,
           pullRequestNumber:
-            action.type !== "start-implementation" ? action.pullRequestNumber : null,
+            action.type !== "start-implementation" ? (action.pullRequestNumber ?? null) : null,
           // Titles travel with the cylinder so the dashboard can still draw a
           // pill for work whose issue or PR has since left GitHub's open lists.
           issueTitle:
@@ -1234,7 +1250,7 @@ async function runEngine(
               ? (snapshot.issues.find((i) => i.number === action.issueNumber)?.title ?? null)
               : null,
           pullRequestTitle:
-            action.type !== "start-implementation"
+            action.type !== "start-implementation" && action.pullRequestNumber !== undefined
               ? (snapshot.pullRequests.find((p) => p.number === action.pullRequestNumber)?.title ?? null)
               : null,
           model: action.type === "squash-merge"

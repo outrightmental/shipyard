@@ -1942,8 +1942,9 @@ export async function loadSnapshot(
     });
   }
 
-  // For PRs whose latest completed session is `request-review` — or an
-  // `approval` still waiting on its merge — check for new human comments since
+  // For PRs whose latest completed session is `request-review`, an
+  // `approval` still waiting on its merge, or a `halted` waiting on a person,
+  // check for new human comments since
   // the last-read timestamp. This drives the re-queue signal both in project
   // mode and for `review`-labelled work; in plain auto-merge mode no such
   // sessions exist, so the guard below skips every PR without extra API calls.
@@ -1954,7 +1955,7 @@ export async function loadSnapshot(
         .filter((s) => s.pullRequestNumber === pr.number && s.status === "completed")
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       const latestPhase = prSessions[0]?.phase;
-      if (latestPhase !== "request-review" && latestPhase !== "approval") {
+      if (latestPhase !== "request-review" && latestPhase !== "approval" && latestPhase !== "halted") {
         return pr;
       }
 

@@ -98,6 +98,8 @@ export function pillBurnLevel(
     case 'manual': return 'cold';
   }
   if (pair.prPhase === 'completed' || pair.prPhase === 'inactive') return 'cold';
+  // Halted: nothing burns on it until a person answers.
+  if (pair.halted) return 'waiting';
   if ((pair.blockedByIssueNumbers?.length ?? 0) > 0) return 'waiting';
   return 'queued';
 }

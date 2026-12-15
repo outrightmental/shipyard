@@ -2,8 +2,11 @@ import { globalEventEmitter, type EventEmitter } from "./event-emitter.js";
 import type { GitHubRateLimitHold } from "./github-rate-limit.js";
 import {
   awaitsHumanReview,
+  issueHalt,
+  pullRequestHalt,
   pullRequestNeedsRebase,
   reviewApprovalState,
+  type HaltState,
   type ReviewApproval,
 } from "./orchestrator.js";
 import type { RepositorySnapshot, PullRequest, Issue, Commit } from "./types.js";
@@ -67,6 +70,13 @@ export interface LifecyclePair {
    * it neutral, the way it draws checks running.
    */
   needsRebase?: true;
+  /**
+   * Set while Shipyard has halted the work and waits for a person (see the
+   * `halted` session phase): it ran `MAX_AGENT_RUNS` agent sessions on it, or
+   * a run to fix its checks or conflicts pushed nothing while they still
+   * stand. An error that needs a person: the inbox lists it with a link.
+   */
+  halted?: HaltState;
 }
 
 function phaseSortPriority(phase: string, isBlocked: boolean): number {
@@ -104,6 +114,11 @@ export function broadcastLifecycleUpdate(
     return awaitsHumanReview(pr, snapshot, projectModeEnabled) ? { awaitingReview: true } : {};
   };
 
+  const haltOf = (pr: PullRequest): { halted?: HaltState } => {
+    const halted = pullRequestHalt(pr, snapshot);
+    return halted ? { halted } : {};
+  };
+
   // Pair each open PR with its closing issues (falling back to linked issues)
   for (const pr of snapshot.pullRequests) {
     const issueNums =
@@ -131,6 +146,7 @@ export function broadcastLifecycleUpdate(
         ...(!completedIssueNumbers.has(issueNumber) && approvalOf(pr)),
         ...(!completedIssueNumbers.has(issueNumber) &&
           pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
+        ...(!completedIssueNumbers.has(issueNumber) && haltOf(pr)),
       });
     }
   }
@@ -157,6 +173,7 @@ export function broadcastLifecycleUpdate(
       ...(isManualPullRequest(pr) && { disabled: true }),
       ...approvalOf(pr),
       ...(pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
+      ...haltOf(pr),
     });
   }
 
@@ -181,6 +198,10 @@ export function broadcastLifecycleUpdate(
         pr: null,
         prPhase: planningIssueNumbers.has(issue.number) ? "planning" : "absent",
         colorIndex: issue.number % 6,
+        ...((): { halted?: HaltState } => {
+          const halted = issueHalt(issue, snapshot);
+          return halted ? { halted } : {};
+        })(),
         ...(blockedIssueNumbers[issue.number] !== undefined && {
           blockedByIssueNumbers: blockedIssueNumbers[issue.number],
         }),

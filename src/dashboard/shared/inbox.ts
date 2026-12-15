@@ -4,7 +4,7 @@ import { formatBytes, formatDuration } from './format.js';
 import type { IssueColor } from './issue-colors.js';
 import { approveKey, type ApproveButtonStep, type ApproveTarget } from './pill-approval.js';
 import type { KeepAwakeStatus } from './keep-awake.js';
-import { actionVerb, STAGES, type StatusTone, type WorkView } from './work-view.js';
+import { actionVerb, haltBrief, STAGES, type StatusTone, type WorkView } from './work-view.js';
 
 /**
  * The inbox: everything on the dashboard that is waiting on a person, in one
@@ -23,6 +23,8 @@ import { actionVerb, STAGES, type StatusTone, type WorkView } from './work-view.
  *   starts it (#246).
  * - `approval`: a PR parked by the `review` label, to approve and merge here
  *   (#274), and every approval under way until its PR has merged (#276, #278).
+ * - `halted`: work Shipyard stopped on and will not touch again until a person
+ *   answers on GitHub: it hit its limit of agent runs, or a fix pushed nothing.
  * - `review`: a PR Shipyard has asked a person to review on GitHub (Project SDLC).
  * - `failure`: an action an engine ran that failed, until an engine takes the
  *   work up again or the card is dismissed.
@@ -30,10 +32,10 @@ import { actionVerb, STAGES, type StatusTone, type WorkView } from './work-view.
  * A new source is one more function from the dashboard's state to cards, added
  * to `buildInbox`; nothing that draws the inbox has to know of it.
  */
-export type InboxSource = 'fleet' | 'disk' | 'keep-awake' | 'approval' | 'review' | 'failure';
+export type InboxSource = 'fleet' | 'disk' | 'keep-awake' | 'halted' | 'approval' | 'review' | 'failure';
 
 /** The sources in the order their cards are listed, most pressing first. */
-export const INBOX_SOURCES: readonly InboxSource[] = ['disk', 'keep-awake', 'approval', 'review', 'failure', 'fleet'];
+export const INBOX_SOURCES: readonly InboxSource[] = ['disk', 'keep-awake', 'halted', 'approval', 'review', 'failure', 'fleet'];
 
 /** The one thing a card's big button does. */
 export type InboxAction =
@@ -184,6 +186,45 @@ function reviewCards(works: readonly WorkView[]): InboxCard[] {
         hint: `Open PR #${pr.number} on GitHub: Shipyard carries on once it is merged, commented on or returned to draft`,
       },
       links: workLinks(work).filter((link) => link.href !== work.prUrl),
+      dismissible: false,
+    });
+  }
+  return cards;
+}
+
+/**
+ * A card for every piece of work Shipyard has halted. An error, not a notice: it
+ * stays until a person answers on GitHub, which is where its button goes.
+ */
+function haltedCards(works: readonly WorkView[]): InboxCard[] {
+  const cards: InboxCard[] = [];
+  for (const work of works) {
+    const halted = work.pair.halted;
+    if (!halted || work.engine) continue;
+    const pr = work.pair.pr;
+    const issue = work.pair.issue;
+    const href = pr && work.prUrl ? work.prUrl : work.issueUrl;
+    const what = pr && work.prUrl ? `PR #${pr.number}` : issue ? `issue #${issue.number}` : 'it';
+    cards.push({
+      id: `halted:${work.key}@${halted.haltedAt}`,
+      source: 'halted',
+      workKey: work.key,
+      color: work.hue,
+      accent: 'alarm',
+      eyebrow: 'Halted: needs you',
+      repo: work.repo,
+      title: pr ? pullRequestTitle(work) : work.title,
+      facts: pr ? pullRequestFacts(work) : [],
+      line: { text: `${haltBrief(halted)}. Shipyard does nothing more until you answer`, tone: 'problem' },
+      action: href
+        ? {
+            type: 'open',
+            href,
+            label: `Open ${what}`,
+            hint: `Comment on ${what} to tell Shipyard what to do, or push to its branch, and Shipyard resumes; label it manual to keep Shipyard off it`,
+          }
+        : null,
+      links: workLinks(work).filter((link) => link.href !== href),
       dismissible: false,
     });
   }
@@ -354,6 +395,7 @@ export function buildInbox(input: InboxInput): InboxCard[] {
     ...fleetCards(input.notices),
     ...diskCards(input.disk),
     ...keepAwakeCards(input.keepAwake),
+    ...haltedCards(works),
     ...approvalCards(works),
     ...reviewCards(works),
     ...failureCards(input.failures, works, input.nowMs, input.failureShowMs),

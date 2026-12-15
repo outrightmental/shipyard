@@ -155,7 +155,7 @@ export interface ActionSessionStore {
     pullRequestNumber?: number,
   ): Promise<unknown>;
   /** Mark a session failed, so an interrupted run still leaves a record. */
-  failSession?(sessionId: string): Promise<unknown>;
+  failSession?(sessionId: string, result?: AgentSessionResult): Promise<unknown>;
   /** Record the ISO timestamp of the most recent PR comment Shipyard has read. */
   setLastReadCommentAt?(pullRequestNumber: number, createdAt: string): Promise<void>;
   /** Returns the ids of comments Shipyard has already posted on a PR. */
@@ -489,7 +489,15 @@ async function runAction(
           draft: true,
         });
       } catch (error) {
-        if (sessionId !== undefined) await sessionStore.failSession?.(sessionId);
+        if (sessionId !== undefined) {
+          // A usage limit says nothing about the work: nothing ran, so it does
+          // not count against `MAX_AGENT_RUNS`.
+          const message = error instanceof Error ? error.message : String(error);
+          await sessionStore.failSession?.(
+            sessionId,
+            isClaudeUsageLimitMessage(message) ? { usageLimited: true } : undefined,
+          );
+        }
         // Implementation (or PR open) failed after we already moved the issue
         // to "In Progress". Without this revert the issue would be stuck:
         // the planner only picks up "Ready" issues, so it would never be

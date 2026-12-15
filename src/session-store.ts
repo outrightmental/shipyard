@@ -308,7 +308,7 @@ export class FileSessionStore {
     });
   }
 
-  async failSession(sessionId: string): Promise<AgentSession | undefined> {
+  async failSession(sessionId: string, result?: AgentSessionResult): Promise<AgentSession | undefined> {
     return this.serialize(async () => {
       const sessions = await this.load();
       const session = sessions.find((candidate) => candidate.id === sessionId);
@@ -320,6 +320,7 @@ export class FileSessionStore {
       session.status = "failed";
       session.updatedAt = failedAt;
       session.completedAt = failedAt;
+      if (result !== undefined) session.result = { ...session.result, ...result };
       await this.saveLocked(sessions);
       return session;
     });

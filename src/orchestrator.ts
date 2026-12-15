@@ -69,13 +69,24 @@ export function countAgentRuns(sessions: readonly AgentSession[]): number {
     (session) =>
       AGENT_RUN_PHASES.has(session.phase) &&
       session.status !== "in_progress" &&
+      session.result?.usageLimited !== true &&
       Date.parse(session.createdAt) > since,
   ).length;
 }
 
-/** Whether a person has answered a halted PR: commented on it, or pushed to its branch. */
-function pullRequestResumed(pullRequest: PullRequest, halt: AgentSession): boolean {
+/**
+ * Whether a person has answered a halted PR: commented on it, or pushed to its
+ * branch. An agent run since the halt means they did: only a person's answer
+ * plans one. A run that failed records no completed session, so without this
+ * the halt would stand again after it, with no new comment and no fresh count.
+ */
+function pullRequestResumed(
+  pullRequest: PullRequest,
+  halt: AgentSession,
+  sessions: readonly AgentSession[],
+): boolean {
   if (pullRequest.hasNewCommentsSinceLastRead) return true;
+  if (countAgentRuns(sessions) > 0) return true;
   const haltedAt = halt.result?.pullRequestHeadSha;
   return haltedAt !== undefined && haltedAt !== pullRequest.headSha;
 }
@@ -120,7 +131,7 @@ export function pullRequestHalt(
   );
   if (sessions.some(isActiveSession)) return undefined;
   const latest = getLatestCompletedSession(sessions);
-  if (latest?.phase !== "halted" || pullRequestResumed(pullRequest, latest)) return undefined;
+  if (latest?.phase !== "halted" || pullRequestResumed(pullRequest, latest, sessions)) return undefined;
   return haltStateOf(latest);
 }
 
@@ -677,7 +688,7 @@ function planNextPullRequestAction(
   // Halted at the run limit: nothing is planned until a person answers. Once
   // they have, the work carries on from where it stood before the halt.
   const latestOfAll = getLatestCompletedSession(sessionsOnWork);
-  if (latestOfAll?.phase === "halted" && !pullRequestResumed(pullRequest, latestOfAll)) {
+  if (latestOfAll?.phase === "halted" && !pullRequestResumed(pullRequest, latestOfAll, sessionsOnWork)) {
     return undefined;
   }
   const relevantSessions = sessionsOnWork.filter((session) => session.phase !== "halted");

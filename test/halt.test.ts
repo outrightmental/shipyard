@@ -167,6 +167,29 @@ test("a resumed PR is halted again after another MAX_AGENT_RUNS", () => {
   assert.equal(buildPlan(snapshot(pullRequest({ headSha: "head-b" }), sessions)).actions[0]?.type, "halt");
 });
 
+test("a resumed PR whose next run failed stays resumed, not halted again", () => {
+  // The person's comment was read by the run that failed, so it no longer
+  // reads as new: the failed run itself says the PR was answered.
+  const sessions = [
+    ...runs(MAX_AGENT_RUNS),
+    session({ phase: "halted", result: { pullRequestHeadSha: "head-a", agentRuns: 100 } }, 200),
+    session({ phase: "self-review", status: "failed" }, 201),
+  ];
+  const pr = pullRequest();
+  assert.equal(pullRequestHalt(pr, { agentSessions: sessions }), undefined);
+  assert.equal(buildPlan(snapshot(pr, sessions)).actions[0]?.type, "address-failing-checks");
+});
+
+test("an implementation turned away by a usage limit does not count", () => {
+  const sessions = Array.from({ length: MAX_AGENT_RUNS }, (_, index) =>
+    session(
+      { phase: "implementation", pullRequestNumber: undefined, status: "failed", ...(index === 0 && { result: { usageLimited: true } }) },
+      index + 1,
+    ),
+  );
+  assert.deepEqual(buildPlan(snapshot(undefined, sessions)).actions, [{ type: "start-implementation", issueNumber: 1 }]);
+});
+
 test("a manual PR is never reported halted", () => {
   const sessions = [session({ phase: "halted", result: { agentRuns: 100 } }, 2)];
   assert.equal(pullRequestHalt(pullRequest({ labels: ["manual"] }), { agentSessions: sessions }), undefined);
@@ -226,4 +249,29 @@ test("a PR agent run that fails is recorded failed, so it counts against the lim
 
 test("a PR agent run held by a usage limit is not counted", async () => {
   assert.deepEqual(await failedSelfReview(new Error("Claude CLI usage limit reached")), []);
+});
+
+/** Runs an implementation whose agent throws `error`, and returns what its session was failed with. */
+async function failedImplementation(error: Error): Promise<unknown[]> {
+  const failed: unknown[] = [];
+  const sessionStore = {
+    createSession: async () => ({ id: "impl" }),
+    failSession: async (_id: string, result?: unknown) => { failed.push(result); },
+  } as unknown as ActionSessionStore;
+  const gitHubClient = { getDefaultBranch: async () => "main" } as unknown as ActionGitHubClient;
+  const claudeAgentClient = { implementIssue: async () => { throw error; } } as unknown as ActionClaudeAgentClient;
+  await assert.rejects(
+    executeAction(gitHubClient, sessionStore, claudeAgentClient, { type: "start-implementation", issueNumber: 1 }, false, {
+      owner: "o",
+      repo: "r",
+      issues: [issue()],
+      pullRequests: [],
+    }),
+  );
+  return failed;
+}
+
+test("an implementation that fails is failed plainly, and one held by a usage limit is marked so it is not counted", async () => {
+  assert.deepEqual(await failedImplementation(new Error("push rejected")), [undefined]);
+  assert.deepEqual(await failedImplementation(new Error("Claude CLI usage limit reached")), [{ usageLimited: true }]);
 });

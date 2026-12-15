@@ -169,6 +169,11 @@ export interface AgentSessionResult {
   madeChanges?: boolean;
   /** For a `halted` session: how many agent runs the work had taken. */
   agentRuns?: number;
+  /**
+   * For a failed run: a Claude usage limit turned it away, so it ran nothing
+   * and does not count against `MAX_AGENT_RUNS`.
+   */
+  usageLimited?: boolean;
 }
 
 export interface AgentSession {

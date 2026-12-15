@@ -95,6 +95,25 @@ test("a PR one run short of the limit is still worked", () => {
   assert.equal(plan.actions[0]?.type, "address-failing-checks");
 });
 
+test("at the limit, a step that runs no agent still goes ahead instead of halting", () => {
+  // Checks pass and the last two self-reviews were clean: the next step is the
+  // squash-merge, which runs no agent, so the limit does not stand in its way.
+  const sessions = [
+    ...runs(MAX_AGENT_RUNS - 2),
+    session({ phase: "self-review", result: { pullRequestHeadSha: "head-a", madeChanges: false } }, MAX_AGENT_RUNS + 1),
+    session({ phase: "self-review", result: { pullRequestHeadSha: "head-a", madeChanges: false } }, MAX_AGENT_RUNS + 2),
+  ];
+  const plan = buildPlan(snapshot(pullRequest({ checksStatus: "success" }), sessions));
+  assert.equal(plan.actions[0]?.type, "squash-merge");
+});
+
+test("at the limit, a PR waiting on its checks is left waiting, not halted", () => {
+  const plan = buildPlan(
+    snapshot(pullRequest({ checksStatus: "pending", pendingChecksStartedAt: new Date().toISOString() }), runs(MAX_AGENT_RUNS)),
+  );
+  assert.deepEqual(plan.actions, []);
+});
+
 test("failed runs count toward the limit", () => {
   const failed = runs(MAX_AGENT_RUNS).map((run) => ({ ...run, status: "failed" as const }));
   assert.equal(buildPlan(snapshot(pullRequest(), failed)).actions[0]?.type, "halt");

@@ -572,7 +572,51 @@ export function pullRequestIsApproved(
   return hasApproval(getRelevantSessions(agentSessions, pullRequest.linkedIssueNumbers, pullRequest.number));
 }
 
+/** Planned actions that run an agent, and so count against `MAX_AGENT_RUNS`. */
+const AGENT_RUN_ACTIONS: ReadonlySet<OrchestratorAction["type"]> = new Set([
+  "self-review",
+  "address-failing-checks",
+  "resolve-conflicts",
+]);
+
+/**
+ * The next action for an open PR, held to `MAX_AGENT_RUNS`: when the next
+ * step would run an agent and the work has already had its limit of runs, it
+ * halts instead. Steps that run no agent (a squash-merge, a review request)
+ * go ahead, and a PR parked waiting on a person stays parked, not halted.
+ */
 function planPullRequestAction(
+  pullRequest: PullRequest,
+  issueNumbers: readonly number[],
+  agentSessions: AgentSession[],
+  projectMode?: ProjectModeConfig,
+  issueProjectStatuses?: ReadonlyMap<number, string>,
+  reviewGated = false,
+  checksTimeoutMs = DEFAULT_CHECKS_TIMEOUT_MS,
+): OrchestratorAction | undefined {
+  const action = planNextPullRequestAction(
+    pullRequest,
+    issueNumbers,
+    agentSessions,
+    projectMode,
+    issueProjectStatuses,
+    reviewGated,
+    checksTimeoutMs,
+  );
+  if (!action || !AGENT_RUN_ACTIONS.has(action.type)) return action;
+  const agentRuns = countAgentRuns(getRelevantSessions(agentSessions, issueNumbers, pullRequest.number));
+  if (agentRuns < MAX_AGENT_RUNS) return action;
+  return {
+    type: "halt",
+    issueNumber: action.issueNumber,
+    pullRequestNumber: pullRequest.number,
+    pullRequestHeadSha: pullRequest.headSha,
+    reason: "run-limit",
+    agentRuns,
+  };
+}
+
+function planNextPullRequestAction(
   pullRequest: PullRequest,
   issueNumbers: readonly number[],
   agentSessions: AgentSession[],
@@ -627,9 +671,6 @@ function planPullRequestAction(
   }
 
   const agentRuns = countAgentRuns(sessionsOnWork);
-  if (latestCompletedSession?.phase !== "squash-merge" && agentRuns >= MAX_AGENT_RUNS) {
-    return haltAction("run-limit", agentRuns);
-  }
 
   // The last run, which nothing has followed (not even a halt a person has
   // since answered), tried to fix what is still wrong on this very commit and

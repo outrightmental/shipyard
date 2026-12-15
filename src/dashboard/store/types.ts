@@ -160,6 +160,10 @@ export interface LifecyclePair {
    *  branch moved on, and Shipyard rebases it next and merges again (#40):
    *  progress, drawn neutral like checks running — never an error. */
   needsRebase?: boolean;
+  /** Set while Shipyard has halted the work and waits for a person: it hit its
+   *  limit of agent runs, or a run to fix its checks or conflicts pushed
+   *  nothing while they still stand. An error; the inbox lists it. */
+  halted?: { reason: 'run-limit' | 'checks-unfixed' | 'conflicts-unresolved'; agentRuns: number; haltedAt: string };
   /** Set on a PR whose checks are failing and wait on a person: Shipyard's fix
    *  for them on this commit pushed nothing, and it does not try the same
    *  commit again. A new commit or a comment from a person takes it up again. */

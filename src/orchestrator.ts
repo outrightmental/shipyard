@@ -722,8 +722,11 @@ function planNextPullRequestAction(
 
   // The last run, which nothing has followed (not even a halt a person has
   // since answered), tried to fix what is still wrong on this very commit and
-  // pushed nothing. Another run would see exactly what it saw.
+  // pushed nothing. Another run would see exactly what it saw — unless a
+  // person has commented since it read the PR's comments: that comment goes
+  // to one more run, the way a comment on a halted PR does.
   const lastRunMadeNoProgress =
+    !pullRequest.hasNewCommentsSinceLastRead &&
     latestOfAll !== undefined &&
     latestOfAll === latestCompletedSession &&
     latestCompletedSession.result?.noCommitsPushed === true &&

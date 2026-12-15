@@ -145,6 +145,8 @@ Shipyard halts a piece of work (an issue and its PR) and plans nothing more for 
 - **The run limit.** It has run `MAX_AGENT_RUNS` (100) agent sessions on the work: implementing, self-reviewing, fixing checks or resolving conflicts, failed runs included. Work that has not finished in a hundred runs will not finish in a hundred more.
 - **No progress.** A run to fix the failing checks pushed nothing and the checks still fail on the same commit, or a run to resolve conflicts pushed nothing and the PR still conflicts. The next run would see exactly what this one saw. This is how outrightmental/mailbot#116 ran past 2,500 sessions: its one failing check could be cleared only by a person applying Terraform, so each run, a minute apart, looked, changed nothing and said so.
 
+  A person's comment made after such a run read the PR's comments goes to one more run instead of a halt, and a fix recorded before runs said whether they pushed is still held to the older rule: a second try ending on the same commit waits for a person (`checksFixWouldRepeat`), without a halt. A halted PR's failing checks get no second inbox card of their own.
+
 The `halt` action runs no agent. It posts one comment saying why and how to resume, and records a `halted` session. The dashboard draws the work as an error (`halted`) and the inbox lists it as an alarm card linking to GitHub. A halted PR holds no engine's worth of capacity.
 
 A person resumes it from GitHub. On a PR, they comment (the comment is handed to the next run) or push to its branch. On an issue with no PR, they comment on, edit or relabel the issue. The count of runs starts again from the halt. Labelling it `manual` keeps Shipyard off it for good.

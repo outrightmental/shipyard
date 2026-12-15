@@ -472,7 +472,7 @@ test("executeAction passes failing check logs to Claude", async () => {
       pullRequestNumber: 13,
       phase: "address-failing-checks",
       status: "completed",
-      result: { pullRequestHeadSha: "sha-after-checks", noCommitsPushed: false },
+      result: { pullRequestHeadSha: "sha-after-checks" },
     },
   ]);
 });
@@ -652,7 +652,7 @@ test("executeAction asks Claude to resolve merge conflicts", async () => {
       pullRequestNumber: 14,
       phase: "resolve-conflicts",
       status: "completed",
-      result: { pullRequestHeadSha: "sha-after-resolve", noCommitsPushed: false },
+      result: { pullRequestHeadSha: "sha-after-resolve" },
     },
   ]);
 });

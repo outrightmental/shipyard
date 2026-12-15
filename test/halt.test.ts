@@ -198,8 +198,17 @@ test("after a resume, a fix that again pushes nothing halts again", () => {
     session({ phase: "halted", result: { pullRequestHeadSha: "head-a", haltReason: "checks-unfixed", agentRuns: 1 } }, 2),
     session({ phase: "address-failing-checks", result: { pullRequestHeadSha: "head-a", noCommitsPushed: true } }, 3),
   ];
-  const plan = buildPlan(snapshot(pullRequest({ hasNewCommentsSinceLastRead: true }), sessions));
+  // The second fix read the comment that resumed the PR, so none is new now.
+  const plan = buildPlan(snapshot(pullRequest(), sessions));
   assert.equal(plan.actions[0]?.type, "halt");
+});
+
+test("a person's comment after a fix that pushed nothing goes to one more run, not a halt", () => {
+  const sessions = [
+    session({ phase: "address-failing-checks", result: { pullRequestHeadSha: "head-a", noCommitsPushed: true } }, 1),
+  ];
+  const plan = buildPlan(snapshot(pullRequest({ hasNewCommentsSinceLastRead: true }), sessions));
+  assert.equal(plan.actions[0]?.type, "address-failing-checks");
 });
 
 test("a manual PR is never reported halted", () => {

@@ -146,6 +146,8 @@ At the limit, when the next step would run an agent, the planner plans `halt` in
 
 A person resumes it from GitHub. On a PR, they comment (the comment is handed to the next run) or push to its branch. On an issue with no PR, they comment on, edit or relabel the issue. The count starts again from the halt. Labelling it `manual` keeps Shipyard off it for good.
 
+The session store keeps only its 200 most recent finished sessions, but never prunes what the limit is counted from: the latest `halted` session of every piece of work, and the latest 100 agent runs of every piece of work among those 200. Several loops at once still each reach the limit, and halted work stays halted however much else runs.
+
 ## Closing-reference behavior
 
 The loop collects issue references from:

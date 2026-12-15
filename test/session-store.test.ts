@@ -296,3 +296,35 @@ test("migrateLegacySessionStore is a no-op when there is no legacy store", async
     assert.equal(existsSync(dirname(currentPath)), false, "no directory is created for nothing");
   });
 });
+
+test("FileSessionStore pruning keeps what the run limit counts from", async () => {
+  await withTempStore(async (store, filePath) => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString();
+    const session = (id: string, minute: number, pullRequestNumber: number, phase: string) => ({
+      id,
+      issueNumber: pullRequestNumber + 1000,
+      pullRequestNumber,
+      phase,
+      status: "completed",
+      createdAt: at(minute),
+      updatedAt: at(minute),
+      completedAt: at(minute),
+    });
+    const sessions = [session("halt-5", 0, 5, "halted")];
+    // Three PRs looping at once, 100 runs each, interleaved: 300 sessions.
+    for (let run = 0; run < 100; run += 1) {
+      for (const pr of [1, 2, 3]) {
+        sessions.push(session(`run-${pr}-${run}`, 1 + run * 3 + pr, pr, "address-failing-checks"));
+      }
+    }
+    await writeFile(filePath, JSON.stringify({ sessions }), "utf8");
+
+    await store.createSession({ issueNumber: 9, phase: "implementation" });
+
+    const kept = await store.load();
+    assert.ok(kept.some((s) => s.id === "halt-5"), "a halt is never pruned away");
+    for (const pr of [1, 2, 3]) {
+      assert.equal(kept.filter((s) => s.pullRequestNumber === pr).length, 100);
+    }
+  });
+});

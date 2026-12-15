@@ -43,7 +43,8 @@ export interface ProjectModeConfig {
  */
 export const MAX_AGENT_RUNS = 100;
 
-const AGENT_RUN_PHASES: ReadonlySet<AgentSessionPhase> = new Set([
+/** Session phases that are agent runs, and so count against `MAX_AGENT_RUNS`. */
+export const AGENT_RUN_PHASES: ReadonlySet<AgentSessionPhase> = new Set([
   "implementation",
   "self-review",
   "address-failing-checks",

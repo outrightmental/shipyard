@@ -147,6 +147,7 @@ const VERBS: Readonly<Record<string, { doing: string; done: string }>> = {
   'resolve-conflicts': { doing: 'resolving conflicts', done: 'resolved conflicts' },
   'squash-merge': { doing: 'merging', done: 'merged' },
   'request-review': { doing: 'requesting review', done: 'requested review' },
+  halt: { doing: 'halting', done: 'halted' },
 };
 
 /** "implementing", "fixing checks", … — or the action's own name for one this

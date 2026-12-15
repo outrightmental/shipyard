@@ -6,6 +6,7 @@ import {
   reviewApprovalState,
 } from "./orchestrator.js";
 import { BaseBranchModifiedError } from "./github.js";
+import { isClaudeUsageLimitMessage } from "./claude-agent.js";
 import type {
   AgentSession,
   AgentSessionPhase,
@@ -369,6 +370,26 @@ export interface ExecuteActionResult {
   mergeDeferred?: boolean;
 }
 
+/**
+ * Agent runs on an open PR whose failures would otherwise leave no session
+ * behind: each records its session only once it has succeeded. A failed one is
+ * recorded `failed` so it counts against `MAX_AGENT_RUNS` — a run that fails
+ * every time burns as much as one that succeeds. (`start-implementation` opens
+ * its own session before it runs and fails that.)
+ */
+type PullRequestAgentRun = Extract<
+  OrchestratorAction,
+  { type: "self-review" | "address-failing-checks" | "resolve-conflicts" }
+>;
+
+function isPullRequestAgentRun(action: OrchestratorAction): action is PullRequestAgentRun {
+  return (
+    action.type === "self-review" ||
+    action.type === "address-failing-checks" ||
+    action.type === "resolve-conflicts"
+  );
+}
+
 export async function executeAction(
   gitHubClient: ActionGitHubClient,
   sessionStore: ActionSessionStore,
@@ -380,7 +401,35 @@ export async function executeAction(
   if (dryRun) {
     return {};
   }
+  if (!isPullRequestAgentRun(action)) {
+    return runAction(gitHubClient, sessionStore, claudeAgentClient, action, context);
+  }
+  try {
+    return await runAction(gitHubClient, sessionStore, claudeAgentClient, action, context);
+  } catch (error) {
+    // A usage limit says nothing about the work: nothing ran, so nothing counts.
+    const message = error instanceof Error ? error.message : String(error);
+    if (!isClaudeUsageLimitMessage(message)) {
+      await sessionStore
+        .createSession({
+          issueNumber: action.issueNumber,
+          pullRequestNumber: action.pullRequestNumber,
+          phase: action.type,
+          status: "failed",
+        })
+        .catch(() => undefined);
+    }
+    throw error;
+  }
+}
 
+async function runAction(
+  gitHubClient: ActionGitHubClient,
+  sessionStore: ActionSessionStore,
+  claudeAgentClient: ActionClaudeAgentClient,
+  action: OrchestratorAction,
+  context: ExecuteActionContext,
+): Promise<ExecuteActionResult> {
   switch (action.type) {
     case "start-implementation": {
       const issue = findIssue(context, action.issueNumber);

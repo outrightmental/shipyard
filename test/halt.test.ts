@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { haltComment } from "../src/actions.js";
+import { executeAction, haltComment, type ActionClaudeAgentClient, type ActionGitHubClient, type ActionSessionStore } from "../src/actions.js";
 import { buildPlan, issueHalt, MAX_AGENT_RUNS, pullRequestHalt } from "../src/orchestrator.js";
 import type { AgentSession, Issue, PullRequest, RepositorySnapshot } from "../src/types.js";
 
@@ -197,4 +197,33 @@ test("the halt comment says why and how to resume", () => {
   assert.match(body, /100 agent sessions/);
   assert.match(body, /Comment here/);
   assert.match(haltComment(100, false), /Comment on this issue/);
+});
+
+/** Runs a self-review whose agent throws `error`, and returns the sessions it recorded. */
+async function failedSelfReview(error: Error): Promise<Array<Parameters<ActionSessionStore["createSession"]>[0]>> {
+  const recorded: Array<Parameters<ActionSessionStore["createSession"]>[0]> = [];
+  const sessionStore = { createSession: async (input: (typeof recorded)[number]) => { recorded.push(input); } } as ActionSessionStore;
+  const gitHubClient = { listPullRequestComments: async () => [] } as unknown as ActionGitHubClient;
+  const claudeAgentClient = { selfReview: async () => { throw error; } } as unknown as ActionClaudeAgentClient;
+  await assert.rejects(
+    executeAction(
+      gitHubClient,
+      sessionStore,
+      claudeAgentClient,
+      { type: "self-review", issueNumber: 1, pullRequestNumber: 10, pullRequestHeadSha: "head-a" },
+      false,
+      { owner: "o", repo: "r", issues: [issue()], pullRequests: [pullRequest()] },
+    ),
+  );
+  return recorded;
+}
+
+test("a PR agent run that fails is recorded failed, so it counts against the limit", async () => {
+  assert.deepEqual(await failedSelfReview(new Error("push rejected")), [
+    { issueNumber: 1, pullRequestNumber: 10, phase: "self-review", status: "failed" },
+  ]);
+});
+
+test("a PR agent run held by a usage limit is not counted", async () => {
+  assert.deepEqual(await failedSelfReview(new Error("Claude CLI usage limit reached")), []);
 });

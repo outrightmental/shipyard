@@ -1,5 +1,6 @@
 import type { WireEvent } from "../shared/replay-cache.js";
-import { iso, type Platform, type Secrets } from "./platform.js";
+import { iso, type Platform } from "./platform.js";
+import { signedHeaders } from "./sigv4.js";
 
 /**
  * Telling Signal: each fleet member's reading of its Claude account's quota,
@@ -9,7 +10,15 @@ import { iso, type Platform, type Secrets } from "./platform.js";
  * A member reads its account's usage once a minute and posts the reading here
  * with its other events (src/anthropic-usage.ts, src/fleet/uplink.ts). This is
  * the one place every member's reading passes, already authenticated, so the
- * telling is done here, once, with one token: no machine holds one.
+ * telling is done here, once, as the role the function runs as: nothing holds
+ * a token, here or on any machine.
+ *
+ * AS ITS ROLE. Signal's API takes the reading at a route only a role it has
+ * let in may call (`POST /role/tell/shipyard`, authorized by IAM), in the
+ * same AWS account. The request is signed with Signature Version 4 (sigv4.ts)
+ * for the service `execute-api`, with the short-lived credentials the
+ * function is given, at the platform's own clock. What lets the role call is
+ * one statement in infra/lambda.tf.
  *
  * WHAT IS TOLD. A fresh, live reading and no other: status "ok". A reading
  * that holds the last good numbers over a failed read is old numbers, and one
@@ -34,26 +43,22 @@ import { iso, type Platform, type Secrets } from "./platform.js";
  *
  * IT NEVER HOLDS A MEMBER UP. The request and its answer are given three
  * seconds between them and no more, and whatever goes wrong is a log line
- * naming the kind of failure: never the token, the body, the address or what
- * Signal answered.
+ * naming the kind of failure: never a credential, the body, the address or
+ * what Signal answered.
  *
- * UNCONFIGURED, IT IS QUIET. With no address, nothing is asked of anything.
- * With an address and no token (how the function stands until the operator
- * writes one), the secret store is asked for it once in five minutes and no
- * more, and nothing is read from the table, written or sent. So a token
- * written to SSM is in use within five minutes of being written.
+ * UNCONFIGURED, IT IS QUIET. With no address, or with no credentials to sign
+ * as (a platform run on a desk, a test), nothing is asked of anything: nothing
+ * is read from the table, written or sent.
  */
 
-/** The token Signal made for Shipyard, as the secret store names it: SSM `/shipyard/signal-tell-token`. */
-export const SIGNAL_TELL_TOKEN = "signal-tell-token";
+/** The AWS service a call to an API Gateway route is signed for. */
+export const SIGNAL_TELL_SERVICE = "execute-api";
 /** Signal is given this long to answer, and a member's post waits no longer for it. */
 export const SIGNAL_TELL_TIMEOUT_MS = 3_000;
 /** An unchanged reading is told again once this long has passed, so Signal knows the member still reads. */
 export const SIGNAL_RETELL_AFTER_MS = 15 * 60_000;
 /** Signal takes at most this many windows in one reading. */
 export const SIGNAL_MAX_WINDOWS = 8;
-/** A token found missing is not asked for again for this long. */
-export const SIGNAL_TOKEN_ASK_AGAIN_MS = 5 * 60_000;
 /** No more of Signal's answer is read than this: an answer to one reading is a few hundred bytes. */
 export const SIGNAL_MAX_ANSWER_BYTES = 16 * 1024;
 
@@ -87,7 +92,7 @@ export interface QuotaMember {
   name: string;
 }
 
-/** What Signal is sent: the body of `POST /tell/shipyard`. */
+/** What Signal is sent: the body of `POST /role/tell/shipyard`. */
 export interface SignalQuotaReport {
   /** When this was sent. */
   at: string;
@@ -221,13 +226,13 @@ export function signalQuotaReport(member: QuotaMember, reading: QuotaReading, no
   };
 }
 
-/** Where Signal is told, when the function is given a place it may send a token: https and nothing else. */
+/** Where Signal is told, when the function is given a place it may sign a request to: https, with no query string. */
 function tellUrl(p: Platform): string | null {
   const configured = p.settings.signalTellUrl;
   if (typeof configured !== "string" || configured.trim() === "") return null;
   try {
     const url = new URL(configured.trim());
-    return url.protocol === "https:" ? url.toString() : null;
+    return url.protocol === "https:" && url.search === "" ? url.toString() : null;
   } catch {
     return null;
   }
@@ -274,22 +279,13 @@ async function bounded<T>(ask: (signal: AbortSignal) => Promise<T>, timeoutMs: n
 }
 
 /**
- * When each secret store was last found to hold no token. The store's own
- * memory (`cachedSecrets`) keeps only what it found, so without this a
- * function with an address and no token would ask SSM on every live reading.
- * Kept by store, so two platforms in one process do not share it.
+ * The region an API Gateway address is in, read from its own host
+ * (`<id>.execute-api.<region>.amazonaws.com`), or null for any other host. A
+ * request is signed for the region of the API it goes to, which need not be
+ * the region the function runs in.
  */
-const tokenMissingAtMs = new WeakMap<Secrets, number>();
-
-/** The token Signal is told with, or "" when there is none; a missing one is asked for once in a while. */
-async function tellToken(p: Platform, nowMs: number): Promise<string> {
-  const missingAtMs = tokenMissingAtMs.get(p.secrets);
-  // A clock that went backwards is no reason not to ask.
-  if (missingAtMs !== undefined && nowMs >= missingAtMs && nowMs - missingAtMs < SIGNAL_TOKEN_ASK_AGAIN_MS) return "";
-  const token = (await p.secrets.get(SIGNAL_TELL_TOKEN))?.trim() ?? "";
-  if (token === "") tokenMissingAtMs.set(p.secrets, nowMs);
-  else tokenMissingAtMs.delete(p.secrets);
-  return token;
+function apiRegion(url: string): string | null {
+  return /^[a-z0-9]+\.execute-api\.([a-z0-9-]+)\.amazonaws\.com$/.exec(new URL(url).hostname)?.[1] ?? null;
 }
 
 /** What Signal's answer is read for: nothing of it is kept or logged. */
@@ -348,8 +344,8 @@ export async function tellSignalQuota(p: Platform, member: QuotaMember, events: 
 
   try {
     const nowMs = p.now();
-    const token = await tellToken(p, nowMs);
-    if (token === "") return;
+    const credentials = p.credentials();
+    if (credentials === null) return;
 
     const windows = toldWindows(reading);
     if (!due(await p.table.get(toldPartition(member.id), TOLD_ROW), windows, nowMs)) return;
@@ -359,13 +355,17 @@ export async function tellSignalQuota(p: Platform, member: QuotaMember, events: 
     const told = await bounded(async (signal) => {
       const response = await p.fetch(url, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-          "user-agent": "shipyard",
-        },
+        headers: signedHeaders({
+          method: "POST",
+          url,
+          body,
+          service: SIGNAL_TELL_SERVICE,
+          headers: { "content-type": "application/json" },
+          credentials: { ...credentials, region: apiRegion(url) ?? credentials.region },
+          nowMs,
+        }),
         body,
-        // A token is sent where it was configured to go and nowhere a redirect points.
+        // A signed request goes where it was configured to go and nowhere a redirect points.
         redirect: "error",
         signal,
       });

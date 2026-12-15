@@ -69,6 +69,8 @@ export function testPlatform(options: { release?: string | null } = {}): TestPla
       if (answer instanceof Response) return answer;
       return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch,
+    // As a platform with no role: a test that tells Signal gives it one.
+    credentials: () => null,
     now: () => nowMs,
     // Distinct every time, and the same from run to run.
     random: (bytes) => createHash("sha256").update(`random-${++counter}`).digest("hex").slice(0, bytes * 2),

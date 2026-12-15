@@ -872,6 +872,35 @@ test("broadcastLifecycleUpdate: a PR whose merge was refused for a stale base sa
   assert.equal(needsRebase(mergedPairs, 20), undefined, "merged is merged");
 });
 
+test("broadcastLifecycleUpdate: a PR whose failing checks Shipyard's fix left unchanged says they need a person", async () => {
+  const fixedNothing = (id: string, prNumber: number, issueNumber: number | undefined): AgentSession => ({
+    ...reviewSession(id, prNumber, issueNumber, "address-failing-checks", "2024-01-01T00:00:00.000Z"),
+    result: { pullRequestHeadSha: `sha-${prNumber}`, noCommitsPushed: true },
+  });
+  const snapshot = {
+    issues: [makeIssue({ number: 10 }), makeIssue({ number: 11 }), makeIssue({ number: 12 })],
+    pullRequests: [
+      makePR({ number: 20, closingIssueNumbers: [10], linkedIssueNumbers: [10], checksStatus: "failure", headSha: "sha-20" }),
+      // A new commit since: Shipyard tries again.
+      makePR({ number: 21, closingIssueNumbers: [11], linkedIssueNumbers: [11], checksStatus: "failure", headSha: "sha-21b" }),
+      // Manual: a person's to move anyway.
+      makePR({ number: 22, closingIssueNumbers: [12], linkedIssueNumbers: [12], checksStatus: "failure", headSha: "sha-22", labels: ["manual"] }),
+      // An orphan PR.
+      makePR({ number: 23, checksStatus: "failure", headSha: "sha-23" }),
+    ],
+    agentSessions: [fixedNothing("a", 20, 10), fixedNothing("b", 21, 11), fixedNothing("c", 22, 12), fixedNothing("d", 23, undefined)],
+  };
+  type Pair = { pr: { number: number } | null; checksNeedPerson?: boolean };
+  const update = captureNextEvent("lifecycle-update");
+  broadcastLifecycleUpdate(snapshot, new Set(), new Set());
+  const pairs = (await update).pairs as Pair[];
+  const needPerson = (prNumber: number) => pairs.find((p) => p.pr?.number === prNumber)?.checksNeedPerson;
+  assert.equal(needPerson(20), true);
+  assert.equal(needPerson(21), undefined, "a new commit since");
+  assert.equal(needPerson(22), undefined, "manual");
+  assert.equal(needPerson(23), true, "an orphan PR too");
+});
+
 test("broadcastIssueUpdate: emits nothing when the issue is labelled 'manual'", async () => {
   const issue = makeIssue({ number: 11, labels: ["manual"] });
   let emitted = false;

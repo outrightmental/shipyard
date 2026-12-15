@@ -11,6 +11,7 @@ import {
   parseBlockingRelationships,
   parseClosingIssueNumbers,
   parseLinkedIssueNumbers,
+  pullRequestChecksNeedPerson,
   pullRequestNeedsRebase,
   stripNonAuthoredText,
 } from "../src/orchestrator.js";
@@ -535,6 +536,47 @@ test("buildPlan asks Claude to fix failing checks before merging", () => {
       pullRequestHeadSha: "sha-22",
     },
   ]);
+});
+
+test("a failing-checks fix that pushed nothing is not tried again on the same commit, and the PR waits for a person", () => {
+  const fixPushedNothing = createSession({
+    id: "fix-1",
+    issueNumber: 12,
+    pullRequestNumber: 22,
+    phase: "address-failing-checks",
+    updatedAt: "2024-01-02T00:00:00.000Z",
+    result: { pullRequestHeadSha: "sha-22", noCommitsPushed: true },
+  });
+  const snapshotWith = (pr: Partial<PullRequest>, sessions: AgentSession[]): RepositorySnapshot => ({
+    issues: [createIssue({ number: 12 })],
+    pullRequests: [{ ...createPullRequest({ number: 22, linkedIssueNumbers: [12], checksStatus: "failure", ...pr }), ...pr }],
+    agentSessions: sessions,
+  });
+  const actionsFor = (snapshot: RepositorySnapshot) => buildPlan(snapshot, 3).actions.map((a) => a.type);
+
+  // Waits: the same commit, and its fix pushed nothing.
+  const parked = snapshotWith({}, [fixPushedNothing]);
+  assert.deepEqual(actionsFor(parked), []);
+  assert.equal(pullRequestChecksNeedPerson(parked.pullRequests[0]!, parked), true);
+
+  // Taken up again by a new commit, or a comment from a person.
+  assert.deepEqual(actionsFor(snapshotWith({ headSha: "sha-22b" }, [fixPushedNothing])), ["address-failing-checks"]);
+  const commented = snapshotWith({ hasNewCommentsSinceLastRead: true }, [fixPushedNothing]);
+  assert.deepEqual(actionsFor(commented), ["address-failing-checks"]);
+  assert.equal(pullRequestChecksNeedPerson(commented.pullRequests[0]!, commented), false);
+
+  // A fix that did push, and whose own commit fails its checks, gets one more try.
+  const fixPushed = { ...fixPushedNothing, result: { pullRequestHeadSha: "sha-22" } };
+  assert.deepEqual(actionsFor(snapshotWith({}, [fixPushed])), ["address-failing-checks"]);
+  // Recorded before tries said whether they pushed: a second ending on the same commit pushed nothing.
+  const again = { ...fixPushed, id: "fix-2", updatedAt: "2024-01-03T00:00:00.000Z" };
+  assert.deepEqual(actionsFor(snapshotWith({}, [fixPushed, again])), []);
+
+  // Checks that pass carry it on as ever; conflicts are still resolved first.
+  assert.deepEqual(actionsFor(snapshotWith({ checksStatus: "success" }, [fixPushedNothing])), ["self-review"]);
+  const conflicted = snapshotWith({ hasMergeConflicts: true }, [fixPushedNothing]);
+  assert.deepEqual(actionsFor(conflicted), ["resolve-conflicts"]);
+  assert.equal(pullRequestChecksNeedPerson(conflicted.pullRequests[0]!, conflicted), false);
 });
 
 test("buildPlan emits no action while checks are pending", () => {

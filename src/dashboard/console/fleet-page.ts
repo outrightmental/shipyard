@@ -1,11 +1,11 @@
 import { LitElement, html, nothing } from 'lit';
-import { memberOnline, type FleetMember } from '../../shared/protocol.js';
+import { memberOnline, type FleetMember, type HostInfo } from '../../shared/protocol.js';
 import { sameCommit, shortCommit } from '../../shared/release.js';
-import { formatDuration } from '../shared/format.js';
+import { formatBytes, formatDuration } from '../shared/format.js';
 import { systemView } from '../shared/system-view.js';
 import { usageGaugeView, usageLimitUntilMs } from '../shared/usage-gauge.js';
 import { liveHold } from '../shared/vitals.js';
-import { errorLine, type Api } from './api.js';
+import { errorLine, repoPath, type Api } from './api.js';
 import type { ConsoleView, FleetStore } from './fleet-store.js';
 import { icons } from './icons.js';
 
@@ -17,6 +17,16 @@ export function enrollCommands(code: string): string[] {
     'npm ci',
     `npm run enroll -- --code ${code}`,
   ];
+}
+
+/**
+ * A machine's fixed specs, as one line: "linux · x64 · 4 cpus · 16 GB · node 24.22.3".
+ * Whatever the host did not say — or said as nothing usable — is left out.
+ */
+export function machineSpecs(host: HostInfo): string {
+  const memoryMb = host.totalMemoryMb;
+  const memory = typeof memoryMb === 'number' && Number.isFinite(memoryMb) && memoryMb > 0 ? formatBytes(memoryMb * 1024 * 1024) : '';
+  return [host.platform, host.arch, host.cpus ? `${host.cpus} cpus` : '', memory, host.node ? `node ${host.node}` : ''].filter(Boolean).join(' · ');
 }
 
 /** How a member stands, in a word and a tone, at `nowMs`. */
@@ -40,27 +50,57 @@ export function memberStanding(
   return { word: 'online', tone: 'ok', detail: member.connected ? 'connected' : 'reporting; its socket is not open, so decisions reach it at its next heartbeat' };
 }
 
+/** A repository on its way from one fleet member to another. */
+export interface RepoMove {
+  repo: string;
+  from: string;
+  to: string;
+}
+
+/**
+ * The repositories a member's card shows: its own, with one being moved drawn
+ * where it is going, and pending, until the fleet is read again.
+ */
+export function reposShown(member: FleetMember, moving: RepoMove | null): Array<{ repo: string; pending: boolean }> {
+  const shown = member.repos
+    .filter((repo) => !(moving && moving.repo === repo && moving.from === member.id))
+    .map((repo) => ({ repo, pending: false }));
+  if (moving && moving.to === member.id && !member.repos.includes(moving.repo)) shown.push({ repo: moving.repo, pending: true });
+  return shown;
+}
+
+/** What a repository chip carries while it is dragged, besides its link. */
+export const REPO_DRAG_TYPE = 'application/x-shipyard-repo';
+
 /**
  * Fleet: the machines that host coding agents for Shipyard.
  *
  * One fleet member is one machine and one Claude account. A machine joins
  * with a one-time code made here; it starts assigned to nothing, and is given
- * work on the Repositories page.
+ * work on the Repositories page, or by dragging a repository from one
+ * member's card onto another's here.
  */
 export class ShipyardFleet extends LitElement {
   static override properties = {
     store: { attribute: false },
     api: { attribute: false },
+    member: { attribute: false },
     _view: { state: true },
     _code: { state: true },
     _busy: { state: true },
     _error: { state: true },
     _copied: { state: true },
     _tick: { state: true },
+    _drag: { state: true },
+    _dropOn: { state: true },
+    _moving: { state: true },
   };
 
   store: FleetStore | null = null;
   api: Api | null = null;
+  /** The member an inbox card sent the operator to (`#/fleet?member=m_1`):
+   *  its card is brought into view and picked out. */
+  member: string | null = null;
 
   private _view: ConsoleView | null = null;
   private _code: { code: string; expiresAt: string } | null = null;
@@ -68,9 +108,32 @@ export class ShipyardFleet extends LitElement {
   private _error: string | null = null;
   private _copied = false;
   private _tick = 0;
+  /** The repository chip being dragged, and whose card it was picked up from. */
+  private _drag: { repo: string; from: string } | null = null;
+  /** The member whose card the dragged repository is over, and would be dropped on. */
+  private _dropOn: string | null = null;
+  /** How deep in that card's elements the pointer is: each one entered and left says so. */
+  private _dropDepth = 0;
+  /** A repository being re-assigned by a drop, until the platform answers and the fleet is read again. */
+  private _moving: RepoMove | null = null;
   private _unsubs: Array<() => void> = [];
+  /** The member whose card has been brought into view, so it is done once, not at every tick. */
+  private _shown: string | null = null;
 
   protected override createRenderRoot() { return this; }
+
+  override updated() {
+    if (this.member === null) {
+      this._shown = null;
+      return;
+    }
+    if (this._shown === this.member) return;
+    // Not there until the fleet has been read: tried again at the next render.
+    const card = [...this.querySelectorAll<HTMLElement>('[data-member]')].find((el) => el.dataset.member === this.member);
+    if (!card) return;
+    this._shown = this.member;
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
 
   override connectedCallback() {
     super.connectedCallback();
@@ -145,6 +208,99 @@ export class ShipyardFleet extends LitElement {
     void this._run(`retire:${member.id}`, () => this.api!.delete(`/fleet/${member.id}`));
   }
 
+  /** Give a repository to another member, as the Repositories page's select does. Onto its own member it is nothing. */
+  private async _reassign(repo: string, from: string, to: string) {
+    if (from === to || this._busy) return;
+    this._moving = { repo, from, to };
+    try {
+      await this._run(`assign:${to}`, () => this.api!.put(repoPath(repo), { memberId: to }));
+    } finally {
+      this._moving = null;
+    }
+  }
+
+  private _dragStart(repo: string, from: string, event: DragEvent) {
+    // One change to the fleet at a time, as everywhere on the page.
+    if (this._busy) {
+      event.preventDefault();
+      return;
+    }
+    this._drag = { repo, from };
+    this._dropOn = null;
+    this._dropDepth = 0;
+    const data = event.dataTransfer;
+    if (data) {
+      data.effectAllowed = 'move';
+      data.setData(REPO_DRAG_TYPE, repo);
+    }
+  }
+
+  private _dragEnd() {
+    this._drag = null;
+    this._dropOn = null;
+    this._dropDepth = 0;
+  }
+
+  /** A card takes a repository dragged from another member's card; its own, and anything else dragged, it does not. */
+  private _takes(member: FleetMember): boolean {
+    return this._drag !== null && this._drag.from !== member.id && !this._busy;
+  }
+
+  private _dragEnter(member: FleetMember, event: DragEvent) {
+    if (!this._takes(member)) return;
+    event.preventDefault();
+    if (this._dropOn !== member.id) {
+      this._dropOn = member.id;
+      this._dropDepth = 0;
+    }
+    this._dropDepth += 1;
+  }
+
+  private _dragOver(member: FleetMember, event: DragEvent) {
+    // Left alone, the browser shows the drop is not taken here.
+    if (!this._takes(member)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    this._dropOn = member.id;
+  }
+
+  private _dragLeave(member: FleetMember) {
+    if (this._dropOn !== member.id) return;
+    this._dropDepth -= 1;
+    if (this._dropDepth <= 0) {
+      this._dropOn = null;
+      this._dropDepth = 0;
+    }
+  }
+
+  private _drop(member: FleetMember, event: DragEvent) {
+    const drag = this._drag;
+    const takes = this._takes(member);
+    this._dragEnd();
+    if (!drag || !takes) return;
+    event.preventDefault();
+    void this._reassign(drag.repo, drag.from, member.id);
+  }
+
+  private _repos(member: FleetMember) {
+    const shown = reposShown(member, this._moving);
+    if (shown.length === 0) {
+      return html`<span class="console-standing is-held">none assigned</span> <a class="console-link" href="#/repositories">assign one</a>`;
+    }
+    return shown.map(({ repo, pending }) => pending
+      ? html`<span class="console-chip is-pending" title="Being assigned to ${member.name}">${repo}</span>`
+      : html`<a
+          class="console-chip${this._drag?.repo === repo ? ' is-dragged' : ''}"
+          href="https://github.com/${repo}"
+          target="_blank"
+          rel="noopener noreferrer"
+          draggable="true"
+          title="${repo} on GitHub. Drag it onto another fleet member to assign it there."
+          @dragstart=${(event: DragEvent) => this._dragStart(repo, member.id, event)}
+          @dragend=${() => this._dragEnd()}
+        >${repo}</a>`);
+  }
+
   private _enrollPanel() {
     const code = this._code;
     if (!code) return nothing;
@@ -181,9 +337,22 @@ export class ShipyardFleet extends LitElement {
     const host = member.host;
     // Its machine as last measured, as its heading on the dashboard reads it: not said of a member that is away.
     const system = crew?.online && crew.system ? systemView(crew.system) : null;
-    const busy = this._busy?.endsWith(`:${member.id}`) ?? false;
+    const busy = (this._busy?.endsWith(`:${member.id}`) ?? false) || this._moving?.from === member.id;
+    const drop = this._dropOn === member.id ? ' is-drop' : this._takes(member) ? ' is-droppable' : '';
+    const focused = this.member === member.id ? ' is-focus' : '';
+    // Short of space where it keeps its checkouts: what the inbox's card about it sends the operator here for.
+    const disk = crew?.online && crew.disk?.low ? crew.disk : null;
     return html`
-      <article class="console-card console-member is-${standing.tone}" aria-busy="${busy ? 'true' : 'false'}">
+      <article
+        class="console-card console-member is-${standing.tone}${drop}${focused}"
+        data-member="${member.id}"
+        aria-current="${focused ? 'true' : 'false'}"
+        aria-busy="${busy ? 'true' : 'false'}"
+        @dragenter=${(event: DragEvent) => this._dragEnter(member, event)}
+        @dragover=${(event: DragEvent) => this._dragOver(member, event)}
+        @dragleave=${() => this._dragLeave(member)}
+        @drop=${(event: DragEvent) => this._drop(member, event)}
+      >
         <header class="console-card-head">
           <span class="console-dot is-${standing.tone}" aria-hidden="true"></span>
           <input
@@ -197,6 +366,10 @@ export class ShipyardFleet extends LitElement {
           <span class="console-standing is-${standing.tone}">${standing.word}</span>
         </header>
         <p class="console-note${standing.tone === 'down' ? ' is-down' : ''}">${standing.detail}</p>
+        ${disk ? html`<p class="console-note is-down">
+          Disk almost full: ${formatBytes(disk.freeBytes)} free where it keeps its checkouts${disk.path ? html` (<code>${disk.path}</code>)` : nothing}${host?.hostname ? ` on ${host.hostname}` : ''}, and it needs ${formatBytes(disk.minFreeBytes)}.
+          New work is on hold, and every idle checkout is already removed — free some space there and it resumes by itself.
+        </p>` : nothing}
 
         <dl class="console-facts">
           <div>
@@ -222,13 +395,11 @@ export class ShipyardFleet extends LitElement {
           </div>
           <div>
             <dt>Repositories</dt>
-            <dd>${member.repos.length === 0
-              ? html`<span class="console-standing is-held">none assigned</span> <a class="console-link" href="#/repositories">assign one</a>`
-              : member.repos.map((repo) => html`<a class="console-chip" href="https://github.com/${repo}" target="_blank" rel="noopener noreferrer">${repo}</a>`)}</dd>
+            <dd>${this._repos(member)}</dd>
           </div>
           <div>
             <dt>Machine</dt>
-            <dd>${host ? html`${host.hostname || 'unnamed'} <span class="console-faint">${[host.platform, host.arch, host.cpus ? `${host.cpus} cpus` : '', host.node ? `node ${host.node}` : ''].filter(Boolean).join(' · ')}</span>` : html`<span class="console-faint">not said yet</span>`}</dd>
+            <dd>${host ? html`${host.hostname || 'unnamed'} <span class="console-faint">${machineSpecs(host)}</span>` : html`<span class="console-faint">not said yet</span>`}</dd>
           </div>
           <div>
             <dt>Performance</dt>
@@ -260,7 +431,7 @@ export class ShipyardFleet extends LitElement {
             <h1>Fleet</h1>
             <p class="console-lede">
               The machines that host coding agents. One fleet member is one machine and one Claude account;
-              each works only the repositories assigned to it.
+              each works only the repositories assigned to it. Drag a repository from one member onto another to re-assign it.
             </p>
           </div>
           <button class="console-button is-primary" type="button" ?disabled=${this._busy === 'enroll'} @click=${() => this._enroll()}>Enroll a machine</button>

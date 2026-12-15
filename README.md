@@ -5,7 +5,7 @@
 
 **A distributed agentic coding factory, centralized for the whole organization.**
 
-Shipyard is one control surface, at [shipyard.outright.io](https://shipyard.outright.io), that many machines hosting coding agents subscribe to. You write issues. A fleet of machines — each one a laptop or a server signed in to one Claude account — works them: implements each issue, opens a pull request, reviews its own diff, fixes what needs fixing, and merges. Shipyard is where you see all of it at once, decide what each machine works on, and make the few decisions that are yours to make.
+Shipyard is one control surface, at [yard.outrightmental.com](https://yard.outrightmental.com), that many machines hosting coding agents subscribe to. You write issues. A fleet of machines — each one a laptop or a server signed in to one Claude account — works them: implements each issue, opens a pull request, reviews its own diff, fixes what needs fixing, and merges. Shipyard is where you see all of it at once, decide what each machine works on, and make the few decisions that are yours to make.
 
 Underneath is [Shipyard's engine](design/ENGINE.md), which does all of this on one machine, for whoever is sitting at it, and is what every fleet member runs, unchanged in how it works an issue. The service around it is what was missing for more than one machine: somewhere central that knows the fleet, hands out the work, and adds every machine's dashboard up into one.
 
@@ -40,8 +40,8 @@ The menu down the left folds to its icons.
 ## How it fits together
 
 ```text
-        you ─────────────▶ shipyard.outright.io ◀──── GitHub (the Shipyard app)
-                            the console · the platform
+        you ───────────────▶ yard.outrightmental.com ◀────── GitHub (the Shipyard app)
+                               the console · the platform
                                  ▲          │
               every engine event │          │ assignments · decisions · the commit to run
                     (HTTPS, up)  │          ▼  (WebSocket, down)
@@ -69,7 +69,7 @@ Everything below happens once.
 
 ### 1. Sign in
 
-Open [shipyard.outright.io](https://shipyard.outright.io). You sign in with your Outright Mental ID, the studio's one account, at [id.outrightmental.com](https://id.outrightmental.com): the console sends you there and brings you back, and if you are already signed in there you never see a page. Shipyard has no passwords and no list of operators of its own. Whether an account may open Shipyard is granted at Outright Mental ID by an admin there, and an account without it is told so there and is not sent back.
+Open [yard.outrightmental.com](https://yard.outrightmental.com). You sign in with your Outright Mental ID, the studio's one account, at [id.outrightmental.com](https://id.outrightmental.com): the console sends you there and brings you back, and if you are already signed in there you never see a page. Shipyard has no passwords and no list of operators of its own. Whether an account may open Shipyard is granted at Outright Mental ID by an admin there, and an account without it is told so there and is not sent back.
 
 ### 2. Connect GitHub
 
@@ -101,7 +101,19 @@ npm ci
 npm run enroll -- --code enr_…
 ```
 
-The script checks the machine, redeems the code, installs the member as a service that starts with the machine, and waits until Shipyard shows it online. The machine's browser opens its own dashboard.
+The script checks the machine, puts right what it can, redeems the code, installs the member as a service that starts with the machine, and waits until Shipyard shows it online. The machine's browser opens its own dashboard, fullscreen and with no window chrome.
+
+What it checks, on every system a member runs on, besides Node, git and the Claude CLI's login:
+
+| | |
+| --- | --- |
+| Memory | How many cylinders it holds, at `memory_per_cylinder_gb` each after 2 GB for the system. The member never runs more, whatever the Fleet page asks. |
+| Disk | Free space on the disk the checkouts are on, at least `min_free_disk_gb`. |
+| System logs (Linux) | Logs a syslog daemon writes, such as `/var/log/syslog` and `/var/log/auth.log`, are rotated once past 256 MB, and logrotate runs every 15 minutes. If not, it writes `/etc/logrotate.d/00-shipyard-log-cap` and a drop-in for `logrotate.timer` (or a cron file). It never edits a file a package owns. |
+| Login keyring (Linux, GNOME) | It opens with no password, so nothing the member's agents run waits on one nobody is there to type. Only you can change it, so the script says how. |
+| Sleep | The machine never sleeps when idle on mains power. If it does, the script turns that off. |
+
+What needs root is written as one script, shown in full. The script runs it with `sudo`, so you type your own password in your own terminal. Run the script as often as you like: it changes only what is not yet right, and a member already installed as it would be, and running, is left running. It ends by listing anything left for you to do.
 
 ### 5. Assign
 
@@ -125,13 +137,15 @@ A fleet member is Shipyard's engine pool with its orders coming from the platfor
 | --- | --- |
 | Its enrollment and token | `~/.shipyard/` (`SHIPYARD_HOME`) |
 | Its log | `~/.shipyard/fleet.log` (Linux: `journalctl --user -u shipyard-fleet -f`) |
-| Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard (**Settings → Engine defaults**, and each repository's own settings), and a key for them in this file is ignored with a line in the member's log. |
-| Its checkouts and scratch | `~/.shipyard/checkouts` and `~/.shipyard/tmp`, whatever `SHIPYARD_HOME` says. A machine that kept them in the engine's old home directory, `~/.yoke/`, has them moved there the first time it starts. |
+| Its own settings | `~/.shipyard/env.yaml`: how long a run may take, how much disk to keep free, its dashboard's port, whether its dashboard opens fullscreen. See [`fleet.env.example.yaml`](fleet.env.example.yaml). What it works on and the models and effort its engines use are never set here: they come from Shipyard (**Settings → Engine defaults**, and each repository's own settings), and a key for them in this file is ignored with a line in the member's log. |
+| Its checkouts and scratch | `~/.shipyard/checkouts` and `~/.shipyard/tmp`, whatever `SHIPYARD_HOME` says. A machine that kept them in the engine's old home directory, `~/.yoke/`, has them moved there the first time it starts. The checkouts of a repository assigned away from the member, and of one it worked before it was enrolled, are removed once they have sat unused for a day, or for `checkout_retention_hours` if that is longer; its clone of the repository, with its branches, is kept. |
+| Its screen | The member opens its dashboard fullscreen, with no address bar, tabs or title bar: the kiosk mode of Google Chrome, Microsoft Edge, Chromium, Brave or Firefox, the first one installed, on a profile of its own in `~/.shipyard/dashboard-browser`. With none of them it opens the default browser in an ordinary window, and its log says so. Alt+F4 (⌘Q on macOS) closes it; the member opens it again the next time it starts with no dashboard open. `dashboard_fullscreen: false` in its `env.yaml` opens an ordinary window instead. |
 | Run it by hand | `npm run fleet` |
+| Check it and put it right | `npm run enroll` in its checkout, with no code: it keeps its enrollment and token, and puts right what it can |
 | Enroll it again | `npm run enroll -- --code <a new code>`: it stays the member it was, with its name and its repositories |
 | Retire it | **Fleet → Retire**. Its token stops working at once and the machine stops. |
 
-How many cylinders a member has — how many pieces of work it runs at once — is the member's own number. It is six to begin with and is set on the Fleet page, member by member; the machine does not set it. The member restarts between runs to take a new one.
+How many cylinders a member has — how many pieces of work it runs at once — is the member's own number. It is six to begin with and is set on the Fleet page, member by member; the machine does not set it. The member restarts between runs to take a new one. A member never runs more cylinders than its machine's memory holds: 1.5 GB each, after 2 GB for the system, so three on a machine with 8 GB. Its log says when it runs fewer than the Fleet page asks for. It also starts no new work while less memory is to be had than one more cylinder takes. Both follow the machine's own `memory_per_cylinder_gb`.
 
 ## How it is run
 
@@ -141,12 +155,12 @@ The platform is serverless, and one Terraform root:
 
 | | |
 | --- | --- |
-| The console | a static build in S3 behind CloudFront at `shipyard.outright.io` |
+| The console | a static build in S3 behind CloudFront at `yard.outrightmental.com` (and at `shipyard.outright.io`, below) |
 | The platform | one Lambda, behind an HTTP API (the console, the fleet, GitHub's webhooks) and a WebSocket API at `ws.shipyard.outright.io` (the push channel) |
 | Its state | one DynamoDB table |
 | Sign-in | Outright Mental ID (`id.outrightmental.com`), by OpenID Connect: the console is its public client `shipyard`, and the API takes only access tokens issued for that client. Nothing of it is owned here. |
 | The GitHub App's key | SSM, written when you connect GitHub; never in the table or the repository |
-| The fleet's Claude quota | told to Signal as each member reads it, when the token Signal made for Shipyard is in SSM as `/shipyard/signal-tell-token`; with no token, nothing is sent, and one written is in use within five minutes |
+| The fleet's Claude quota | told to Signal as each member reads it, by the function as the role it runs as: the request is signed, and no token is held anywhere. Signal's own Terraform (`outrightmental/operations`) publishes the route's address and ARN in SSM (`/signal/tell-by-role/url`, `/signal/tell-by-role/arn`), so it is applied first. An older deploy read a token from `/shipyard/signal-tell-token`: if that parameter was ever written, nothing reads it now and the operator can delete it |
 
 Three Terraform roots, all in the studio's shared state bucket:
 
@@ -157,6 +171,17 @@ Three Terraform roots, all in the studio's shared state bucket:
 | [`infra/github/`](infra/github/main.tf) | `shipyard-github` | a person, once | this repository's settings, and the Actions secret the deploy reads |
 
 This repository is public, so nothing that identifies the account or an operator is in it: the deploy role's ARN is an Actions secret, masked in the workflow's log, and the account's id is read from the caller's identity rather than written down. The identity provider's address and the console's client id there are public by nature, and are written down (`infra/main.tf`, `infra/locals.tf`).
+
+### Its two names
+
+The console and the platform answer at `yard.outrightmental.com`, in the studio's zone, since 2026-12. For its first day there the name was `shipyard.outrightmental.com`; that name was given up on 2026-12-12, and nothing answers at it, not even a redirect. Until the move they were at `shipyard.outright.io`, and that name stays on the same distribution as the service host (`infra/main.tf`, `service_host`), because it is the address everything that is not a person was given: every fleet member enrolled before the move holds it in its `fleet.json`, and a GitHub App connected before it delivers its webhook there.
+
+| On `shipyard.outright.io` | |
+| --- | --- |
+| The platform's paths (`/api/…`, `/fleet/…`, `/enroll`, `/hooks/…`, `/healthz`) | answered as on the console's name, and never redirected: a redirect turns a POST into a GET, and a client drops its `Authorization` header when it is sent to another host |
+| A page | 301 to the same path and query on `yard.outrightmental.com` (`infra/functions/console-route.js`) |
+
+A machine enrolled from now on is given the new name as its platform's address. The push channel, `ws.shipyard.outright.io`, did not move. Outright Mental ID keeps the old name registered beside the new one for the client `shipyard`, so a console still open there can refresh and sign out; a console open across the move is reloaded and signs in again at the new name, since a session belongs to the address it was made at.
 
 ### How a person is signed in
 
@@ -171,6 +196,8 @@ This repository is public, so nothing that identifies the account or an operator
 A fleet member is not a person and signs in to nothing: its enroll code, its own token, and GitHub's webhook signature are as they were.
 
 ### Moving sign-in to Outright Mental ID: the rollout order
+
+The console was at `shipyard.outright.io` then, and the steps name it as it was.
 
 This is done once, by the owner. There is no staging, and every merge to `main` is deployed and then pulled by every fleet member, so the switch is live the moment it merges. The change touches nothing a fleet member runs but one optional field of the shared protocol; members restart on the new commit as they do after any merge.
 

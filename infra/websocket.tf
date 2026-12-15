@@ -72,7 +72,7 @@ resource "aws_apigatewayv2_api_mapping" "websocket" {
 }
 
 resource "aws_route53_record" "ws_a" {
-  zone_id = data.aws_route53_zone.outright.zone_id
+  zone_id = local.zone_id_of[var.ws_host]
   name    = var.ws_host
   type    = "A"
 
@@ -84,7 +84,7 @@ resource "aws_route53_record" "ws_a" {
 }
 
 resource "aws_route53_record" "ws_aaaa" {
-  zone_id = data.aws_route53_zone.outright.zone_id
+  zone_id = local.zone_id_of[var.ws_host]
   name    = var.ws_host
   type    = "AAAA"
 

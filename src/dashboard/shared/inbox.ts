@@ -1,4 +1,4 @@
-import type { ActionFailure, DiskSpace, FleetNoticeCard } from '../store/types.js';
+import type { ActionFailure, DiskSpace, FleetCrew, FleetNoticeCard } from '../store/types.js';
 import { failureIsOn } from './failures.js';
 import { formatBytes, formatDuration } from './format.js';
 import type { IssueColor } from './issue-colors.js';
@@ -18,7 +18,8 @@ import { actionVerb, haltBrief, STAGES, type StatusTone, type WorkView } from '.
  *   a member with work that is not there to do it.
  * - `disk`: the disk Shipyard keeps its checkouts on is short of space even after
  *   every idle checkout was removed, so no new work starts until someone makes
- *   room (#288).
+ *   room (#288). On Shipyard's dashboard, a card for each fleet member whose
+ *   disk it is, by name.
  * - `keep-awake`: the browser refused to play the keep-awake loop; one tap
  *   starts it (#246).
  * - `approval`: a PR parked by the `review` label, to approve and merge here
@@ -27,7 +28,7 @@ import { actionVerb, haltBrief, STAGES, type StatusTone, type WorkView } from '.
  *   answers on GitHub: it hit its limit of agent runs, or a fix pushed nothing.
  * - `review`: a PR Shipyard has asked a person to review on GitHub (Project SDLC).
  * - `failure`: an action an engine ran that failed, until an engine takes the
- *   work up again or the card is dismissed.
+ *   work up again, an action on it succeeds (#57), or the card is dismissed.
  *
  * A new source is one more function from the dashboard's state to cards, added
  * to `buildInbox`; nothing that draws the inbox has to know of it.
@@ -45,8 +46,15 @@ export type InboxAction =
   | { type: 'open'; href: string; label: string; hint: string }
   /** Start the keep-awake loop the browser refused to autoplay. */
   | { type: 'keep-awake'; label: string; hint: string }
-  /** Go to a page of Shipyard's console: where a notice about the fleet is put right. */
+  /** Go to a page of Shipyard's console, or to one place on it (`memberPage`):
+   *  where a notice about the fleet is put right. */
   | { type: 'navigate'; page: string; label: string; hint: string };
+
+/** Where a card about one fleet member sends the operator: that member's own
+ *  card on the console's Fleet page (`#/fleet?member=m_1`). */
+export function memberPage(memberId: string): string {
+  return `fleet?member=${encodeURIComponent(memberId)}`;
+}
 
 export interface InboxLink {
   label: string;
@@ -162,11 +170,38 @@ function approvalCards(works: readonly WorkView[]): InboxCard[] {
   return cards;
 }
 
-/** A card for every PR Shipyard has asked a person to review on GitHub. */
+/**
+ * A card for every PR Shipyard has asked a person to review on GitHub, and for
+ * every PR whose failing checks Shipyard has stopped trying to fix on their
+ * commit, because its fix pushed nothing.
+ */
 function reviewCards(works: readonly WorkView[]): InboxCard[] {
   const cards: InboxCard[] = [];
   for (const work of works) {
     const pr = work.pair.pr;
+    if (pr && work.prUrl && work.pair.checksNeedPerson === true && pr.checksStatus === 'failure' && !work.pair.disabled && !work.engine) {
+      cards.push({
+        id: `checks:${work.key}`,
+        source: 'review',
+        workKey: work.key,
+        color: work.hue,
+        accent: 'work',
+        eyebrow: 'Its checks need you',
+        repo: work.repo,
+        title: pullRequestTitle(work),
+        facts: pullRequestFacts(work),
+        line: { text: 'Shipyard looked at the failing checks and found nothing in the code to change', tone: 'problem' },
+        action: {
+          type: 'open',
+          href: work.prUrl,
+          label: `Open PR #${pr.number}`,
+          hint: `Open PR #${pr.number} on GitHub: Shipyard tries again once its branch has a new commit or the PR a comment from you`,
+        },
+        links: workLinks(work).filter((link) => link.href !== work.prUrl),
+        dismissible: false,
+      });
+      continue;
+    }
     if (!pr || !work.prUrl || work.pair.awaitingReview !== true || work.pair.disabled || work.engine) continue;
     cards.push({
       id: `review:${work.key}`,
@@ -243,9 +278,9 @@ function failedWork(failure: ActionFailure, works: readonly WorkView[]): WorkVie
 }
 
 /**
- * A card for every action that failed and has not been taken up again. Shipyard
- * retries a failed action by itself, so there is nothing a person must do —
- * but a failure used to be one red line scrolling out of a four-line log, and
+ * A card for every action that failed and has not been taken up again or since
+ * succeeded. Shipyard retries a failed action by itself, so there is nothing a
+ * person must do — but a failure used to be one red line scrolling out of a four-line log, and
  * a person who wants to look should not have to catch it going by.
  */
 function failureCards(
@@ -312,12 +347,48 @@ function fleetCards(notices: readonly FleetNoticeCard[] | undefined): InboxCard[
   });
 }
 
+const DISK_LINE = 'every idle checkout is already removed — free some space and Shipyard resumes by itself';
+
 /**
  * The card for a disk too full to start new work on (#288). Shipyard has already
  * removed every checkout it could, so only a person can make room; work under
  * way carries on, and new work starts by itself once there is enough.
+ *
+ * On Shipyard's dashboard every fleet member has a disk of its own, so each one
+ * that is short gets its own card, named for the member, whose button goes to
+ * that member on the Fleet page: which machine to make room on is the first
+ * thing the operator needs to know. A member that is not there is not said to
+ * be short — its card says it is offline, which is what stops its work.
  */
-function diskCards(disk: DiskSpace | null | undefined): InboxCard[] {
+function diskCards(disk: DiskSpace | null | undefined, crews: readonly FleetCrew[] | null | undefined): InboxCard[] {
+  if (crews) {
+    return crews.filter((crew) => crew.online && crew.disk?.low).map((crew) => {
+      const reading = crew.disk!;
+      return {
+        id: `disk:${crew.id}`,
+        source: 'disk' as const,
+        workKey: null,
+        color: null,
+        accent: 'alarm' as const,
+        eyebrow: 'Disk almost full',
+        repo: '',
+        title: crew.name,
+        facts: [`${formatBytes(reading.freeBytes)} free`, `needs ${formatBytes(reading.minFreeBytes)}`, reading.path].filter(Boolean),
+        line: {
+          text: `new work is on hold on ${crew.name} — every idle checkout is already removed: free some space on it and it resumes by itself`,
+          tone: 'problem' as const,
+        },
+        action: {
+          type: 'navigate' as const,
+          page: memberPage(crew.id),
+          label: `See ${crew.name}`,
+          hint: `Go to ${crew.name} on the Fleet page`,
+        },
+        links: [],
+        dismissible: false,
+      };
+    });
+  }
   if (!disk?.low) return [];
   return [{
     id: 'disk',
@@ -329,10 +400,7 @@ function diskCards(disk: DiskSpace | null | undefined): InboxCard[] {
     repo: '',
     title: `${formatBytes(disk.freeBytes)} free — new work is on hold`,
     facts: [`needs ${formatBytes(disk.minFreeBytes)}`, disk.path].filter(Boolean),
-    line: {
-      text: 'every idle checkout is already removed — free some space and Shipyard resumes by itself',
-      tone: 'problem',
-    },
+    line: { text: DISK_LINE, tone: 'problem' },
     action: null,
     links: [],
     dismissible: false,
@@ -370,6 +438,9 @@ export interface InboxInput {
   keepAwake: KeepAwakeStatus;
   /** The latest free-space reading (`DashboardState.disk`); a card while it is low. */
   disk?: DiskSpace | null;
+  /** The fleet's members (`DashboardState.fleet`), on Shipyard's dashboard: a
+   *  card for each one whose own disk is low, in place of `disk`. */
+  crews?: readonly FleetCrew[] | null;
   /** What the fleet has to say (`DashboardState.notices`), on Shipyard's dashboard. */
   notices?: readonly FleetNoticeCard[];
   /** A fleet member's own screen: its cards say what is waiting, and their
@@ -393,7 +464,7 @@ export function buildInbox(input: InboxInput): InboxCard[] {
   const { works, arrivals } = input;
   const cards = [
     ...fleetCards(input.notices),
-    ...diskCards(input.disk),
+    ...diskCards(input.disk, input.crews),
     ...keepAwakeCards(input.keepAwake),
     ...haltedCards(works),
     ...approvalCards(works),

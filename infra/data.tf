@@ -8,6 +8,29 @@ data "aws_route53_zone" "outright" {
   private_zone = false
 }
 
+# The outrightmental.com zone is the studio site's (outrightmental/OutrightMental, infra/): this root
+# adds the console host's records to it, and the record that proves that name to the certificate.
+data "aws_route53_zone" "outrightmental" {
+  name         = "${local.console_zone_name}."
+  private_zone = false
+}
+
+locals {
+  zone_ids = {
+    (local.zone_name)         = data.aws_route53_zone.outright.zone_id
+    (local.console_zone_name) = data.aws_route53_zone.outrightmental.zone_id
+  }
+  # Every name of the platform, each to the zone its records are written in: the zone whose name the
+  # host ends with. A host of neither zone finds none, and the plan fails on its record.
+  hosts = distinct([var.console_host, var.service_host, var.ws_host])
+  zone_id_of = {
+    for host in local.hosts :
+    host => one([for zone, id in local.zone_ids : id if host == zone || endswith(host, ".${zone}")])
+  }
+  # The names the console's distribution answers on.
+  console_names = distinct([var.console_host, var.service_host])
+}
+
 # The AWS-managed CloudFront policies, by name.
 data "aws_cloudfront_cache_policy" "caching_disabled" {
   name = "Managed-CachingDisabled"

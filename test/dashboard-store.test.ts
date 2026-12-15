@@ -530,6 +530,41 @@ test("DashboardStore.bootstrap() on a reconnect keeps the failures it heard of, 
   });
 });
 
+test("DashboardStore.bootstrap() on a reconnect drops a kept failure whose work has since succeeded (#57)", async () => {
+  const completed: WireEvent = {
+    type: "action-complete",
+    timestamp: new Date(Date.now() + 1000).toISOString(),
+    data: { actionIndex: 1, totalActions: 2, repo: "o/a", issueNumber: null, pullRequestNumber: 7 },
+  };
+  await withMockFetch({ ...MOCK_STATE_RESPONSE, cachedEvents: [completed] }, async () => {
+    const store = new DashboardStore();
+    try {
+      store.applyEvent(makeEvent("action-start", { actionIndex: 1, totalActions: 2, type: "self-review", pullRequestNumber: 7, repo: "o/a", description: "d" }));
+      store.applyEvent(makeEvent("action-error", { actionIndex: 1, totalActions: 2, repo: "o/a", error: "boom" }));
+      assert.equal(store.getState().failures.size, 1);
+
+      // The retry went through while the socket was down: the replay holds
+      // only the engine's latest event, the success.
+      await store.bootstrap();
+      assert.equal(store.getState().failures.size, 0);
+    } finally {
+      store.disconnect();
+    }
+  });
+});
+
+test("reducer: action-complete drops a failure on the same work, and only that work (#57)", () => {
+  let s = initialState();
+  s = dashboardReducer(s, makeEvent("action-start", { actionIndex: 1, totalActions: 2, type: "self-review", pullRequestNumber: 7, repo: "o/a", description: "d" }));
+  s = dashboardReducer(s, makeEvent("action-start", { actionIndex: 2, totalActions: 2, type: "self-review", pullRequestNumber: 8, repo: "o/a", description: "d" }));
+  s = dashboardReducer(s, makeEvent("action-error", { actionIndex: 1, totalActions: 2, repo: "o/a", error: "boom" }));
+  s = dashboardReducer(s, makeEvent("action-error", { actionIndex: 2, totalActions: 2, repo: "o/a", error: "boom" }));
+  assert.deepEqual([...s.failures.keys()], ["o/a#pr-7", "o/a#pr-8"]);
+
+  s = dashboardReducer(s, makeEvent("action-complete", { actionIndex: 2, totalActions: 2, repo: "o/a", issueNumber: null, pullRequestNumber: 7 }));
+  assert.deepEqual([...s.failures.keys()], ["o/a#pr-8"]);
+});
+
 test("DashboardStore.bootstrap() preserves 'disconnected' status during reconnect", async () => {
   await withMockFetch(MOCK_STATE_RESPONSE, async () => {
     const store = new DashboardStore();

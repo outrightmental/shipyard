@@ -104,10 +104,15 @@ export async function relayEvents(
     for (const key of op.delete ?? []) writes.set(key, null);
     if (op.set !== undefined) writes.set(op.set, event);
   }
-  await Promise.all([...writes].map(([key, event]) =>
-    event === null
-      ? p.table.delete(cachePartition(memberId), key)
-      : p.table.put(cacheRow(memberId, key, event, p.now()))));
+  // Every write is a whole row or its removal, one per key: none depends on
+  // another, and none is the worse for landing twice. So they go together.
+  const puts: Row[] = [];
+  const deletes: Array<{ PK: string; SK: string }> = [];
+  for (const [key, event] of writes) {
+    if (event === null) deletes.push({ PK: cachePartition(memberId), SK: key });
+    else puts.push(cacheRow(memberId, key, event, p.now()));
+  }
+  await p.table.writeAll(puts, deletes);
 
   const { messages, oversize } = pushes(memberId, events);
   for (const message of messages) await pushToConsoles(p, message, connections);

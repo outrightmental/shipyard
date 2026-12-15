@@ -132,6 +132,22 @@ test("a merge that stays behind its base after its rebases kick out to failure (
   assert.equal(workGlyph(work), "failing");
 });
 
+test("failing checks Shipyard has stopped trying to fix on their commit read as a person's to do", () => {
+  for (const draft of [true, false]) {
+    const work = only(prPair(1, 10, { prPhase: draft ? "active" : "review", checksNeedPerson: true }, { draft, checksStatus: "failure" }));
+    assert.deepEqual(
+      { text: work.status.text, tone: work.status.tone, signal: work.status.signal },
+      { text: "checks failing — Shipyard found nothing to change; it needs you", tone: "problem", signal: "blocked" },
+    );
+    assert.equal(briefStatus(work.status), "checks need you");
+    assert.equal(workGlyph(work), "person", "a person's to do, not an engine's next");
+  }
+  // Without it, failing checks are an engine's to fix next, as ever.
+  const fixedNext = only(prPair(1, 10, { prPhase: "active" }, { draft: true, checksStatus: "failure" }));
+  assert.equal(fixedNext.status.text, "checks failing — an engine fixes them next");
+  assert.equal(workGlyph(fixedNext), "failing");
+});
+
 test("an approval's line carries its own signal: asked for is a review, refused an error, recorded an approval — until it merges", () => {
   const parked = prPair(1, 10, { prPhase: "review", approval: "awaiting-approval", repo: "o/a" }, { draft: false });
   const press = { repo: "o/a", pullRequestNumber: 10, atMs: NOW - 5, sent: true };

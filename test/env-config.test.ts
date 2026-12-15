@@ -256,6 +256,17 @@ test("loadEnvConfig throws when anthropic_usage_token is not a string", async ()
   });
 });
 
+test("loadEnvConfig takes dashboard_fullscreen as true or false, and nothing else", async () => {
+  await withTempDir(async (dir) => {
+    for (const value of [true, false]) {
+      const filePath = await writeEnvYaml(dir, { ...minimalValidConfig, dashboard_fullscreen: value });
+      assert.equal(loadEnvConfig(filePath).dashboard_fullscreen, value);
+    }
+    const filePath = await writeEnvYaml(dir, { ...minimalValidConfig, dashboard_fullscreen: "yes please" });
+    assert.throws(() => loadEnvConfig(filePath), /"dashboard_fullscreen" must be true or false/);
+  });
+});
+
 test("resolveGitHubToken returns the default token (marked with default: true)", () => {
   const config: EnvConfig = {
     github_tokens: [
@@ -526,6 +537,8 @@ test("loadEnvConfig rejects negative or non-numeric checkout_retention_hours and
   for (const [content, pattern] of [
     [{ ...minimalValidConfig, checkout_retention_hours: -1 }, /"checkout_retention_hours" must be a number of 0 or more/],
     [{ ...minimalValidConfig, min_free_disk_gb: "lots" }, /"min_free_disk_gb" must be a number of 0 or more/],
+    [{ ...minimalValidConfig, memory_per_cylinder_gb: -1 }, /"memory_per_cylinder_gb" must be a number of 0 or more/],
+    [{ ...minimalValidConfig, memory_per_cylinder_gb: "2GB" }, /"memory_per_cylinder_gb" must be a number of 0 or more/],
     [
       { ...minimalValidConfig, projects: [{ github_repository: "owner/repo", checkout_retention_hours: "1d" }] },
       /"projects\[0\]\.checkout_retention_hours" must be a number of 0 or more/,
@@ -545,6 +558,20 @@ test("loadEnvConfig rejects min_free_disk_gb on a project: every project's check
       projects: [{ github_repository: "owner/repo", min_free_disk_gb: 5 }],
     });
     assert.throws(() => loadEnvConfig(filePath), /"projects\[0\]\.min_free_disk_gb" is not a per-project key/);
+  });
+});
+
+test("loadEnvConfig reads memory_per_cylinder_gb globally, and rejects it on a project: every cylinder shares one machine", async () => {
+  await withTempDir(async (dir) => {
+    const filePath = await writeEnvYaml(dir, { ...minimalValidConfig, memory_per_cylinder_gb: 2 });
+    assert.equal(loadEnvConfig(filePath).memory_per_cylinder_gb, 2);
+  });
+  await withTempDir(async (dir) => {
+    const filePath = await writeEnvYaml(dir, {
+      ...minimalValidConfig,
+      projects: [{ github_repository: "owner/repo", memory_per_cylinder_gb: 2 }],
+    });
+    assert.throws(() => loadEnvConfig(filePath), /"projects\[0\]\.memory_per_cylinder_gb" is not a per-project key/);
   });
 });
 

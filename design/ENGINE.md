@@ -33,7 +33,7 @@ Shipyard is a force multiplier for a solo developer who wants to stay in the cre
 - **Picks up the next unblocked issue automatically**, so you never lose momentum between tasks.
 - **Implements, reviews, and merges in the background** while you focus on design, testing, and product direction.
 - **Resolves merge conflicts quietly** — when branches diverge, Shipyard asks Claude to rebase and fix the conflicts before continuing the review cycle, without you ever touching a rebase command.
-- **Fixes failing CI without being asked** — it reads the check logs and pushes a fix.
+- **Fixes failing CI without being asked** — it reads the check logs and pushes a fix. When it finds nothing to change, it does not try that commit again: the PR waits for you, until a new commit or a comment.
 - **Keeps the PR queue clean** — only finished, merged work accumulates; no half-baked draft PRs or stale branches.
 - **Respects your control** via the `manual` label — apply it to any issue or PR you want to keep under your direct hand.
 
@@ -278,6 +278,8 @@ npm start -- --no-browser
 
 The Dashboard server still starts; the URL is printed to stdout so you can open it manually.
 
+To open it fullscreen instead, with no address bar, tabs or title bar (the browser's kiosk mode), pass `--fullscreen`, or set `dashboard_fullscreen: true`. A fleet member does this by default; `--windowed` or `dashboard_fullscreen: false` opens an ordinary window. Kiosk mode needs Google Chrome, Microsoft Edge, Chromium, Brave or Firefox, looked for in that order; with none of them installed, the default browser opens in an ordinary window and the log says why. The browser runs on a profile of its own, kept in `~/.shipyard/dashboard-browser` (`SHIPYARD_HOME`), so it opens fullscreen even when the same browser is already open on the desktop. To leave it, close the window: Alt+F4 on Windows and Linux, ⌘Q on macOS.
+
 **Graceful shutdown**: Press **Escape** (or **Ctrl+C** once) while the loop is running to let Shipyard finish any in-flight actions before exiting. From that moment no engine plans, claims, or starts a new action — GitHub-only maintenance still finishes. Press **Ctrl+C** a second time to exit immediately, discarding in-flight runs.
 
 ## Requirements
@@ -315,9 +317,10 @@ Classic PATs may need `repo`, `project` when using project mode, and `workflow` 
 | `projects` | — | **Required.** List of repositories to run; see the per-project keys below. |
 | `max_concurrency` | `3` | Total size of the shared engine-cylinder pool across all projects. |
 | `cycle_minimum_seconds` | `60` | Minimum seconds between engine cycle starts. |
-| `checkout_retention_hours` | `24` | How long a checkout under `~/.shipyard/checkouts` for an issue or PR that is still open may sit unclaimed and untouched before Shipyard removes it. A checkout whose issue or PR is closed or merged is removed on the next maintenance pass whatever its age. A removed checkout is recreated the next time it is needed; its branch and commits stay in the project's canonical clone. |
+| `checkout_retention_hours` | `24` | How long a checkout under `~/.shipyard/checkouts` for an issue or PR that is still open may sit unclaimed and untouched before Shipyard removes it. A checkout whose issue or PR is closed or merged is removed on the next maintenance pass whatever its age. A removed checkout is recreated the next time it is needed; its branch and commits stay in the project's canonical clone. The global value also covers every repository Shipyard no longer works (taken out of `projects`, renamed, or on a fleet member assigned to another member or to no one): each of its checkouts is removed once it has sat untouched this long, but never less than a day, and never sooner for want of space; its canonical clone, with its branches, is kept. |
 | `checks_timeout_minutes` | `60` | How long a pull request's checks may run before the unfinished ones count as stalled: their workflow runs are cancelled and Claude is asked to look. GitHub already ends a job that outlasts its own `timeout-minutes`, so keep this at or above the longest one in your PR workflows. Overridable per project. |
 | `min_free_disk_gb` | `10` | Free space, in GB, to keep on the filesystem that holds `~/.shipyard/checkouts`. Below it, Shipyard removes idle checkouts least recently used first; if that is still not enough, it starts no new work, and lists a **Disk almost full** card in the inbox, until there is room. Work already under way carries on. Global only. `0` turns it off. |
+| `memory_per_cylinder_gb` | `1.5` | Memory, in GB, one cylinder's Claude session — with the installs, builds and tests it runs — is taken to need at its height. The pool is never larger than the machine's memory holds at this much each, after 2 GB for the system: three cylinders on a machine with 8 GB, nine with 16. The log says so when it cuts the pool. No new work starts while less than this is to be had, and work under way carries on. Global only. `0` turns both off. |
 | `claude_code_initial_model` | `claude-sonnet-4-6` | Claude model used during initial implementation. |
 | `claude_code_review_model` | `claude-opus-4-8` | Claude model used during self-review. |
 | `claude_code_initial_effort` | `high` | Reasoning effort for initial implementation. |
@@ -326,6 +329,7 @@ Classic PATs may need `repo`, `project` when using project mode, and `workflow` 
 | `claude_timeout_seconds` | `10800` (3 h) | How long one Claude run may take before it is killed. Size it to the scope of your issues — generation is server-side, so a large implementation takes the time it takes regardless of your machine. A run cut short is salvaged as an incomplete draft PR rather than discarded. |
 | `dashboard_port` | `3000` | HTTP port for the single shared Dashboard server. |
 | `dashboard_title` | `Outright Mental` | Title displayed in the Dashboard header. |
+| `dashboard_fullscreen` | `false` (`true` for a fleet member) | Open the Dashboard's browser fullscreen, with no window chrome (kiosk mode). `--fullscreen` and `--windowed` win over it. |
 | `anthropic_usage_token` | the Claude CLI's login | Optional. OAuth access token of the Claude account whose usage the Dashboard's usage gauge shows. Without it, Shipyard reads usage with the `claudeAiOauth.accessToken` the Claude CLI is logged in with (`~/.claude/.credentials.json`; on macOS, the Keychain item `Claude Code-credentials`), re-read on every poll so the CLI's own renewals are picked up; Shipyard never renews it itself. If the CLI has not run for long enough that its login has expired, the gauge holds its last reading until that window resets, then goes dark until the next `claude` run renews it. Set this to read a different account. It must be a Claude **login** token, which carries the `user:profile` scope needed to read usage: inference-only tokens from `claude setup-token` and Console API keys cannot read usage. Login tokens expire — if hovering the gauge says the token was rejected, copy in a fresh one. Sent only to `api.anthropic.com`, and never to the browser. |
 | `github_api_base_url` | `https://api.github.com` | GitHub REST API base URL, for GitHub Enterprise. |
 | `github_api_version` | `2022-11-28` | Value of the `X-GitHub-Api-Version` request header. |
@@ -360,6 +364,8 @@ These are the only command-line options; there are no positional arguments.
 | `--once` | Run a single iteration, then exit. |
 | `--dry-run` | Print the plan without executing any Claude or GitHub actions. |
 | `--no-browser` | Start the Dashboard server but do not auto-open a browser window. |
+| `--fullscreen` | Open the Dashboard's browser fullscreen, with no window chrome (kiosk mode). |
+| `--windowed` | Open the Dashboard's browser in an ordinary window, even as a fleet member. |
 
 Focus mode is a per-project setting, not a flag: set `focus_mode: true` on a project in `env.yaml` and Shipyard will pick up only issues labelled `focus` in that repository, plus the PRs that advance them.
 

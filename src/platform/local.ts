@@ -72,6 +72,8 @@ export async function startLocalPlatform(options: LocalPlatformOptions = {}): Pr
       async delete(name) { secrets.delete(name); },
     },
     fetch: options.fetchImpl ?? ((input, init) => fetch(input, init)),
+    // No role on a desk: the local platform signs nothing and tells Signal nothing.
+    credentials: () => null,
     now: () => Date.now(),
     random: randomHex,
     settings,

@@ -3,10 +3,11 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
-import open from "open";
 import { globalEventEmitter, EventEmitter, type DashboardEvent } from "./event-emitter.js";
 import { APPROVAL_OUTCOME_SHOW_MS, isApprovalOutcome } from "./dashboard/shared/pill-approval.js";
 import { replayOp } from "./shared/replay-cache.js";
+import { openDashboard } from "./dashboard-browser.js";
+import { defaultHome } from "./fleet/machine.js";
 
 /**
  * Per-client cap on buffered (un-flushed) WebSocket data. A backgrounded or
@@ -2717,11 +2718,14 @@ const dashboard = new DashboardUI();
     return `http://${this.host}:${this.port}`;
   }
 
-  async openBrowser(): Promise<void> {
+  /**
+   * Shows the dashboard in a browser on this machine: fullscreen, with no
+   * window chrome, when `fullscreen` (#75). See dashboard-browser.ts.
+   */
+  async openBrowser(options: { fullscreen?: boolean; home?: string } = {}): Promise<void> {
     const url = this.getUrl();
-    console.log(`[Dashboard] Opening browser at ${url}`);
     try {
-      await open(url);
+      await openDashboard({ url, fullscreen: options.fullscreen ?? false, home: options.home ?? defaultHome() });
     } catch (error) {
       console.warn(`[Dashboard] Could not auto-open browser:`, error instanceof Error ? error.message : error);
     }

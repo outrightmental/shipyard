@@ -1311,6 +1311,63 @@ test("loadSnapshot sets hasNewCommentsSinceLastRead on a PR approved on the dash
   assert.equal(snapshot.pullRequests.find((p) => p.number === 10)?.hasNewCommentsSinceLastRead, true);
 });
 
+test("loadSnapshot sets hasNewCommentsSinceLastRead on a PR parked after a failing-checks try pushed nothing", async (t) => {
+  // The planner does not try the same commit again; a person's comment made
+  // after the try read the comments takes it up again.
+  const dir = await mkdtemp(join(tmpdir(), "shipyard-snapshot-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const store = new FileSessionStore(join(dir, "sessions.json"));
+  await store.createSession({
+    issueNumber: 1,
+    pullRequestNumber: 10,
+    phase: "address-failing-checks",
+    status: "completed",
+    result: { pullRequestHeadSha: "sha", noCommitsPushed: true },
+  });
+  await store.setLastReadCommentAt(10, "2024-01-01T12:00:00.000Z");
+
+  const client = new GitHubClient({ owner: "owner", repo: "repo", token: "fake" });
+  t.mock.method(client, "listOpenIssues", async () => []);
+  t.mock.method(client, "listOpenPullRequests", async () => [{ ...makePr(), checksStatus: "failure" as const }]);
+  t.mock.method(client, "listPullRequestComments", async () => [
+    { author: "alice", body: "I set the secret; try again", createdAt: "2024-01-01T15:00:00.000Z" },
+  ]);
+
+  const snapshot = await loadSnapshot(client, store);
+
+  assert.equal(snapshot.pullRequests.find((p) => p.number === 10)?.hasNewCommentsSinceLastRead, true);
+});
+
+test("loadSnapshot does not look for comments on a PR whose failing-checks try is on another commit", async (t) => {
+  // A new commit already takes the PR up again; no comment fetch is needed.
+  const dir = await mkdtemp(join(tmpdir(), "shipyard-snapshot-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const store = new FileSessionStore(join(dir, "sessions.json"));
+  await store.createSession({
+    issueNumber: 1,
+    pullRequestNumber: 10,
+    phase: "address-failing-checks",
+    status: "completed",
+    result: { pullRequestHeadSha: "older-sha", noCommitsPushed: true },
+  });
+  await store.setLastReadCommentAt(10, "2024-01-01T12:00:00.000Z");
+
+  const client = new GitHubClient({ owner: "owner", repo: "repo", token: "fake" });
+  t.mock.method(client, "listOpenIssues", async () => []);
+  t.mock.method(client, "listOpenPullRequests", async () => [{ ...makePr(), checksStatus: "failure" as const }]);
+  let commentsFetched = false;
+  t.mock.method(client, "listPullRequestComments", async () => {
+    commentsFetched = true;
+    return [];
+  });
+
+  await loadSnapshot(client, store);
+
+  assert.equal(commentsFetched, false);
+});
+
 test("loadSnapshot (project mode) does not set hasNewCommentsSinceLastRead when all comments predate lastReadAt", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "shipyard-snapshot-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

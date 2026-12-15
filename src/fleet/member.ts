@@ -42,7 +42,7 @@ const UPDATE_RETRY_MS = 10 * 60_000;
  */
 const MACHINE_KEYS = [
   "claude_timeout_seconds", "cycle_minimum_seconds", "checkout_retention_hours",
-  "min_free_disk_gb", "dashboard_port", "anthropic_usage_token", "github_api_base_url", "github_api_version",
+  "min_free_disk_gb", "memory_per_cylinder_gb", "dashboard_port", "dashboard_fullscreen", "anthropic_usage_token", "github_api_base_url", "github_api_version",
 ] as const;
 
 /** A machine's env.yaml as the member reads it: what it keeps, and what it leaves out because Shipyard sets it. */
@@ -91,6 +91,19 @@ export function ignoredKeysLine(home: string, ignored: readonly string[]): strin
   return (
     `${join(home, "env.yaml")} sets ${ignored.join(", ")}, which a fleet member ignores: ` +
     `models, effort, repositories and assignments are set in Shipyard (Settings, Repositories, Fleet). Remove them from the file.`
+  );
+}
+
+/**
+ * What a member says when its env.yaml's `dashboard_fullscreen` is not true
+ * or false (YAML reads `no` or `off` as words, not as false), or null when it
+ * is fine. The member then opens its dashboard fullscreen, its default (#75).
+ */
+export function dashboardFullscreenLine(home: string, value: unknown): string | null {
+  if (value === undefined || value === null || typeof value === "boolean") return null;
+  return (
+    `${join(home, "env.yaml")} sets dashboard_fullscreen to ${JSON.stringify(value)}, which is not true or false: ` +
+    `it is ignored, and the dashboard opens fullscreen. Write true or false.`
   );
 }
 
@@ -198,6 +211,8 @@ export interface FleetMemberOptions {
   /** For tests. */
   fetchImpl?: typeof fetch;
   openSocket?: UplinkSocket;
+  /** How long events are gathered before they are posted (uplink.ts). For tests. */
+  gather?: { promptMs?: number; gatherMs?: number };
   update?: typeof fastForwardTo;
   commit?: string | null;
 }
@@ -254,6 +269,8 @@ export class FleetMember {
     this.log = options.log;
     const ignoredLine = ignoredKeysLine(home, machineEnv.ignored);
     if (ignoredLine) this.log(ignoredLine);
+    const fullscreenLine = dashboardFullscreenLine(home, this.machine.dashboard_fullscreen);
+    if (fullscreenLine) this.log(fullscreenLine);
     this.emitter = options.emitter;
     this.client = new PlatformClient({
       platformUrl: enrollment.platformUrl,
@@ -276,6 +293,7 @@ export class FleetMember {
       onUnenrolled: (refusal) => this.unenrolled(refusal),
       log: options.log,
       ...(options.openSocket ? { openSocket: options.openSocket } : {}),
+      ...options.gather,
     });
     this.system = options.system === false ? null : new SystemMonitor({
       emitter: options.emitter,

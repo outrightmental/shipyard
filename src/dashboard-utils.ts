@@ -2,8 +2,7 @@ import { globalEventEmitter, type EventEmitter } from "./event-emitter.js";
 import type { GitHubRateLimitHold } from "./github-rate-limit.js";
 import {
   awaitsHumanReview,
-  issueHalt,
-  pullRequestHalt,
+  pullRequestChecksNeedPerson,
   pullRequestNeedsRebase,
   reviewApprovalState,
   type HaltState,
@@ -71,12 +70,11 @@ export interface LifecyclePair {
    */
   needsRebase?: true;
   /**
-   * Set while Shipyard has halted the work and waits for a person (see the
-   * `halted` session phase): it ran `MAX_AGENT_RUNS` agent sessions on it, or
-   * a run to fix its checks or conflicts pushed nothing while they still
-   * stand. An error that needs a person: the inbox lists it with a link.
+   * Set while a PR's checks are failing and wait on a person: Shipyard tried
+   * to fix them on this commit and pushed nothing, so it does not try again
+   * until the branch has a new commit or the PR a comment from a person.
    */
-  halted?: HaltState;
+  checksNeedPerson?: true;
 }
 
 function phaseSortPriority(phase: string, isBlocked: boolean): number {
@@ -146,7 +144,8 @@ export function broadcastLifecycleUpdate(
         ...(!completedIssueNumbers.has(issueNumber) && approvalOf(pr)),
         ...(!completedIssueNumbers.has(issueNumber) &&
           pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
-        ...(!completedIssueNumbers.has(issueNumber) && haltOf(pr)),
+        ...(!completedIssueNumbers.has(issueNumber) &&
+          pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
       });
     }
   }
@@ -173,7 +172,7 @@ export function broadcastLifecycleUpdate(
       ...(isManualPullRequest(pr) && { disabled: true }),
       ...approvalOf(pr),
       ...(pullRequestNeedsRebase(pr, snapshot) && { needsRebase: true as const }),
-      ...haltOf(pr),
+      ...(pullRequestChecksNeedPerson(pr, snapshot) && { checksNeedPerson: true as const }),
     });
   }
 

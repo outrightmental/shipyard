@@ -74,6 +74,12 @@ data "aws_route53_zone" "outright" {
   private_zone = false
 }
 
+# The studio's zone, where the console answers since 2026-12 (../main.tf, console_host).
+data "aws_route53_zone" "outrightmental" {
+  name         = "outrightmental.com."
+  private_zone = false
+}
+
 data "aws_iam_policy_document" "assume" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -186,10 +192,31 @@ data "aws_iam_policy_document" "deploy" {
       values   = ["shipyard.outright.io", "*.shipyard.outright.io"]
     }
   }
+  # The console's own records, in the studio's zone: that name and what is beneath it (the record that
+  # proves it to the certificate), and nothing else there. The zone is the studio site's
+  # (outrightmental/OutrightMental).
+  statement {
+    sid       = "ConsoleZoneRecords"
+    actions   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:GetHostedZone", "route53:ListTagsForResource"]
+    resources = [data.aws_route53_zone.outrightmental.arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+      values   = ["yard.outrightmental.com", "*.yard.outrightmental.com"]
+    }
+  }
   statement {
     sid       = "Route53Read"
     actions   = ["route53:ListHostedZones", "route53:ListHostedZonesByName", "route53:GetChange"]
     resources = ["*"]
+  }
+  # Where the function tells Signal, and the route its role may invoke: two
+  # plain strings Signal publishes (outrightmental/operations), which the
+  # stack reads (../lambda.tf). Read only, and nothing else of Signal's.
+  statement {
+    sid       = "SignalTellAddress"
+    actions   = ["ssm:GetParameter"]
+    resources = ["arn:aws:ssm:${local.regional}:parameter/signal/tell-by-role/*"]
   }
   statement {
     sid       = "ReadAccount"

@@ -9,7 +9,7 @@ import { EventEmitter, type DashboardEvent } from "../src/event-emitter.js";
 import { enrollMachine, EnrollRefused, waitUntilOnline } from "../src/fleet/enroll.js";
 import { GitHubTokenKeeper, RENEW_WITH_LESS_THAN_MS } from "../src/fleet/github-token.js";
 import { hostInfo, readEnrollment, readToken } from "../src/fleet/machine.js";
-import { diffRepos, envConfigOf, FleetMember, ignoredKeysLine, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, readMachineEnv, type FleetHooks } from "../src/fleet/member.js";
+import { dashboardFullscreenLine, diffRepos, envConfigOf, FleetMember, ignoredKeysLine, machineSettings, NOTE_GITHUB, NOTE_UPDATE, NotEnrolled, readMachineEnv, type FleetHooks } from "../src/fleet/member.js";
 import { installService, launchdPlist, systemdUnit, windowsServiceCommand, windowsServiceScript } from "../src/fleet/service.js";
 import { availableFromVmStat, cpuUse, LoopLag, SystemMonitor, type CoreTimes, type SystemProbe } from "../src/fleet/system-monitor.js";
 import { fastForwardTo, needsUpdate, RESTART_EXIT_CODE, type GitRunner, type UpdateResult } from "../src/fleet/update.js";
@@ -26,6 +26,8 @@ import { systemReadingOf, type SystemReading } from "../src/shared/system.js";
 const RELEASE = "0123456789abcdef0123456789abcdef01234567";
 const NEXT_RELEASE = "89abcdef0123456789abcdef0123456789abcdef";
 const HOST = hostInfo();
+/** A member of these tests gathers its events for a moment, not the quarter-minute a real one does. */
+const GATHER = { promptMs: 50, gatherMs: 200 };
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const APP_PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
@@ -141,6 +143,7 @@ async function startMember(
     home: h.home,
     commit: options.commit === undefined ? RELEASE : options.commit,
     system: options.system ?? false,
+    gather: GATHER,
     update: async ({ target, dryRun }) => {
       updates.push({ target, dryRun: dryRun === true });
       return options.update?.(target, dryRun === true) ?? { ok: true, head: RELEASE, to: RELEASE, moved: false };
@@ -251,12 +254,14 @@ test("Shipyard says what a member works on and which models it uses; the machine
       "claude_describe_model: claude-fable-5-2",
       "claude_timeout_seconds: 7200",
       "dashboard_port: 3100",
+      "dashboard_fullscreen: false",
+      "memory_per_cylinder_gb: 2",
       "max_concurrency: 12",
       "github_tokens: [{ name: default, token: nope }]",
       "projects: [{ github_repository: acme/sneaky }]",
     ].join("\n"));
     const machine = machineSettings(home);
-    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100 }, "models, effort, the pool and repositories are left out");
+    assert.deepEqual(machine, { claude_timeout_seconds: 7200, dashboard_port: 3100, dashboard_fullscreen: false, memory_per_cylinder_gb: 2 }, "models, effort, the pool and repositories are left out");
     assert.deepEqual(readMachineEnv(home).ignored, [
       "claude_code_initial_model", "claude_code_review_model", "claude_code_initial_effort", "claude_code_review_effort",
       "claude_describe_model", "max_concurrency", "github_tokens", "projects",
@@ -271,7 +276,7 @@ test("Shipyard says what a member works on and which models it uses; the machine
       engineDefaults: {}, github: { ready: true }, git: null, wsUrl: "",
     };
     assert.deepEqual(envConfigOf(config, machine), {
-      claude_timeout_seconds: 7200, dashboard_port: 3100,
+      claude_timeout_seconds: 7200, dashboard_port: 3100, dashboard_fullscreen: false, memory_per_cylinder_gb: 2,
       max_concurrency: 5, dashboard_title: "atlas", github_tokens: [],
       projects: [
         { github_repository: "acme/widgets", max_concurrency: 2, focus_mode: true },
@@ -345,7 +350,7 @@ test("a platform out of reach holds nothing up: the member keeps what matters an
   const emitter = new EventEmitter();
   const logs: string[] = [];
   const member = new FleetMember({
-    emitter, log: (line) => logs.push(line), home: h.home, commit: RELEASE,
+    emitter, log: (line) => logs.push(line), home: h.home, commit: RELEASE, gather: GATHER,
     update: async () => ({ ok: true, head: RELEASE, to: RELEASE, moved: false }),
     fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (down) throw new Error("getaddrinfo ENOTFOUND");
@@ -772,12 +777,83 @@ test("installing the service writes it and starts it, and a dry run does neither
     const linux = installService({ home, platform: "linux", osHome: home, repoRoot: "/src/shipyard", nodePath: "/usr/bin/node", path: "/usr/bin", exec, launch });
     assert.deepEqual([linux.installed, linux.kind], [true, "systemd"]);
     assert.ok(ran.includes("systemctl --user enable shipyard-fleet.service"));
-    assert.ok(ran.includes("systemctl --user restart shipyard-fleet.service"));
+    assert.ok(ran.includes("systemctl --user restart --no-block shipyard-fleet.service"), "not waited on: it finishes its agents' work first");
 
     const unknown = installService({ home, platform: "aix", exec, launch });
     assert.deepEqual([unknown.installed, unknown.kind], [false, "manual"]);
     assert.match(unknown.hints[0]!, /fleet-runner\.mjs/);
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("installing the service again leaves a running member as it is, and one from another checkout is not moved unasked", () => {
+  const home = mkdtempSync(join(os.tmpdir(), "shipyard-service-again-"));
+  try {
+    const ran: string[] = [];
+    const launched: string[] = [];
+    let active = "inactive\n";
+    let macState = "running";
+    const exec = (command: string, args: string[]) => {
+      ran.push(`${command} ${args.join(" ")}`);
+      if (args.includes("is-active")) return active;
+      if (command === "tasklist") return `"powershell.exe","4242","Console","1","90,000 K"\n`;
+      if (command === "launchctl" && args[0] === "print") return `gui/501/com.outrightmental.shipyard-fleet = {\n\tstate = ${macState}\n}\n`;
+      return "";
+    };
+    const launch = (command: string, args: string[]) => { launched.push(`${command} ${args.join(" ")}`); };
+    const linux = { home, platform: "linux" as const, osHome: home, repoRoot: "/src/shipyard", nodePath: "/usr/bin/node", path: "/usr/bin", exec, launch };
+
+    // Installed from a desktop session, and running.
+    process.env["DISPLAY"] = ":0";
+    assert.equal(installService(linux).installed, true);
+    const unit = readFileSync(join(home, ".config", "systemd", "user", "shipyard-fleet.service"), "utf8");
+    active = "active\n";
+    ran.length = 0;
+    const again = installService(linux);
+    assert.deepEqual([again.installed, again.unchanged], [true, true]);
+    assert.ok(!ran.some((command) => command.includes("restart") || command.includes("daemon-reload")), "its work goes on");
+    assert.ok(ran.includes("loginctl enable-linger " + os.userInfo().username));
+
+    // Run again from a shell with no desktop: the session it was installed from is kept.
+    delete process.env["DISPLAY"];
+    ran.length = 0;
+    assert.equal(installService(linux).unchanged, true);
+    assert.equal(readFileSync(join(home, ".config", "systemd", "user", "shipyard-fleet.service"), "utf8"), unit);
+
+    // Run from another checkout: left as it is, unless moved.
+    const elsewhere = installService({ ...linux, repoRoot: "/src/other" });
+    assert.equal(elsewhere.installed, false);
+    assert.match(elsewhere.elsewhere ?? "", /shipyard-fleet\.service$/);
+    assert.match(elsewhere.hints[0]!, /--move-service/);
+    const moved = installService({ ...linux, repoRoot: "/src/other", move: true });
+    assert.equal(moved.installed, true);
+    assert.match(readFileSync(moved.files[0]!, "utf8"), /^WorkingDirectory=\/src\/other$/m);
+
+    // A Mac whose agent is loaded as it would be, and Windows whose script is running.
+    const mac = { home, platform: "darwin" as const, osHome: home, repoRoot: "/src/shipyard", nodePath: "/opt/node", path: "/usr/bin", exec, launch };
+    installService(mac);
+    ran.length = 0;
+    assert.equal(installService(mac).unchanged, true);
+    assert.ok(!ran.some((command) => command.startsWith("launchctl bootout")));
+    // Loaded, but stopped for good: started again.
+    macState = "not running";
+    ran.length = 0;
+    assert.equal(installService(mac).unchanged, undefined);
+    assert.ok(ran.some((command) => command.startsWith("launchctl bootstrap")));
+    // A checkout whose path is the start of the installed one's is another checkout.
+    assert.ok(installService({ ...mac, repoRoot: "/src/ship" }).elsewhere);
+    const windows = { home, platform: "win32" as const, repoRoot: "C:\\src\\shipyard", nodePath: "node.exe", exec, launch };
+    installService(windows);
+    writeFileSync(join(home, "service.pid"), "4242\n");
+    launched.length = 0;
+    ran.length = 0;
+    assert.equal(installService(windows).unchanged, true);
+    assert.deepEqual(launched, [], "not started a second time");
+    assert.ok(!ran.some((command) => command.startsWith("taskkill")));
+    assert.ok(installService({ ...windows, repoRoot: "C:\\src\\ship" }).elsewhere);
+  } finally {
+    delete process.env["DISPLAY"];
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -933,4 +1009,14 @@ test("a member reports its machine with everything else, and a console is brough
   const last = await count();
   await new Promise((resolve) => { setTimeout(resolve, 150); });
   assert.equal(await count(), last);
+});
+
+test("a member's env.yaml dashboard_fullscreen that is not true or false is named in the log (#75)", () => {
+  assert.equal(dashboardFullscreenLine("/h", undefined), null);
+  assert.equal(dashboardFullscreenLine("/h", true), null);
+  assert.equal(dashboardFullscreenLine("/h", false), null);
+  // YAML reads `no` as a word, not as false: the member would stay fullscreen without a word.
+  const line = dashboardFullscreenLine("/h", "no");
+  assert.ok(line);
+  assert.match(line, /dashboard_fullscreen to "no", which is not true or false/);
 });

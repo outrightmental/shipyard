@@ -1,5 +1,6 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
+  BatchWriteCommand,
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -35,7 +36,18 @@ export interface Table {
   query(pk: string, options?: { prefix?: string }): Promise<Row[]>;
   /** Set fields on a row that exists (a value of `undefined` removes the field). Null when there is no such row. */
   update(pk: string, sk: string, patch: Record<string, unknown>): Promise<Row | null>;
+  /**
+   * Write rows and remove rows, with no conditions, in as few calls as the
+   * table allows. No two may name the same row, and nothing is said about the
+   * order they land in: for writes that do not depend on one another.
+   */
+  writeAll(puts: readonly Row[], deletes: ReadonlyArray<{ PK: string; SK: string }>): Promise<void>;
 }
+
+/** DynamoDB takes at most this many writes in one BatchWriteItem. */
+export const BATCH_WRITE_MAX = 25;
+/** How many times what DynamoDB left unprocessed is sent again before giving up. */
+const BATCH_WRITE_ATTEMPTS = 8;
 
 /** A table in memory: the tests', and nothing else's. */
 export class MemoryTable implements Table {
@@ -79,6 +91,11 @@ export class MemoryTable implements Table {
     }
     this.rows.set(key, next);
     return structuredClone(next);
+  }
+
+  async writeAll(puts: readonly Row[], deletes: ReadonlyArray<{ PK: string; SK: string }>): Promise<void> {
+    for (const row of puts) await this.put(row);
+    for (const key of deletes) await this.delete(key.PK, key.SK);
   }
 
   /** Every row, for a test to look at. */
@@ -147,6 +164,25 @@ export class DynamoTable implements Table {
       startKey = result.LastEvaluatedKey;
     } while (startKey);
     return rows;
+  }
+
+  async writeAll(puts: readonly Row[], deletes: ReadonlyArray<{ PK: string; SK: string }>): Promise<void> {
+    type Request = { PutRequest: { Item: Row } } | { DeleteRequest: { Key: { PK: string; SK: string } } };
+    const requests: Request[] = [
+      ...puts.map((row): Request => ({ PutRequest: { Item: row } })),
+      ...deletes.map((key): Request => ({ DeleteRequest: { Key: { PK: key.PK, SK: key.SK } } })),
+    ];
+    const chunks: Request[][] = [];
+    for (let i = 0; i < requests.length; i += BATCH_WRITE_MAX) chunks.push(requests.slice(i, i + BATCH_WRITE_MAX));
+    await Promise.all(chunks.map(async (chunk) => {
+      let pending = chunk;
+      for (let attempt = 0; pending.length > 0; attempt++) {
+        if (attempt >= BATCH_WRITE_ATTEMPTS) throw new Error(`${pending.length} write(s) to ${this.tableName} were still unprocessed after ${attempt} attempts`);
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, 25 * 2 ** attempt)));
+        const result = await this.client.send(new BatchWriteCommand({ RequestItems: { [this.tableName]: pending } }));
+        pending = (result.UnprocessedItems?.[this.tableName] as Request[] | undefined) ?? [];
+      }
+    }));
   }
 
   async update(pk: string, sk: string, patch: Record<string, unknown>): Promise<Row | null> {

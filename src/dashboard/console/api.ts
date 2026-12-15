@@ -83,6 +83,12 @@ export class Api {
   }
 }
 
+/** Where a subscribed repository, `owner/name`, is read and written on the platform. */
+export function repoPath(repo: string): string {
+  const [owner, name] = repo.split('/');
+  return `/repos/${encodeURIComponent(owner ?? '')}/${encodeURIComponent(name ?? '')}`;
+}
+
 /** An error as a line for a person: what went wrong, and what to do about it when that is known. */
 export function errorLine(error: unknown): string {
   if (error instanceof ApiError) return error.remedy ? `${error.message} — ${error.remedy}` : error.message;

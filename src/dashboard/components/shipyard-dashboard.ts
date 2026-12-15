@@ -177,6 +177,7 @@ export class ShipyardDashboard extends LitElement {
       failures: [...s.failures.values()],
       keepAwake: this._keepAwake,
       disk: s.disk,
+      crews: s.fleet,
       notices: s.notices,
       readOnly: s.readOnly,
       dismissed: this._dismissed,

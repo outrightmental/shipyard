@@ -62,7 +62,13 @@ provider "aws" {
 }
 
 variable "console_host" {
-  description = "The console's hostname, in the outright.io zone."
+  description = "Where a person opens the console, in the outrightmental.com zone. Outright Mental ID sends a sign-in back to this host and no other (https://<host>/auth/callback, registered there), and a machine enrolled from now on is given it as its platform's address. It was shipyard.outright.io until the move of 2026-12."
+  type        = string
+  default     = "yard.outrightmental.com"
+}
+
+variable "service_host" {
+  description = "The address everything that is not a person was given before 2026-12, in the outright.io zone: every fleet member enrolled until then (its fleet.json) and the GitHub App's webhook. The platform's paths answer on it as on the console host and are never redirected; a page asked for there is sent to the same page of the console host."
   type        = string
   default     = "shipyard.outright.io"
 }
@@ -84,10 +90,10 @@ variable "identity_issuer" {
   }
 }
 
-variable "signal_tell_url" {
-  description = "Where the function tells Signal each fleet member's reading of its Claude account's quota (src/platform/signal.ts). Empty to tell it nothing. The token that goes with it is never here: the operator writes it to SSM as a SecureString, /shipyard/signal-tell-token."
-  type        = string
-  default     = "https://signal.outright.io/tell/shipyard"
+variable "tell_signal" {
+  description = "Whether the function tells Signal each fleet member's reading of its Claude account's quota (src/platform/signal.ts). It tells as the role it runs as, with no token, at the address Signal's own Terraform publishes in SSM (/signal/tell-by-role/url), so no address is typed here. False switches the telling off: the two parameters are not read, the function is given no address and its role no leave to call Signal."
+  type        = bool
+  default     = true
 }
 
 variable "release_sha" {

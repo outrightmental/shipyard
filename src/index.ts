@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 import {
@@ -29,6 +30,7 @@ import {
   DiskSpaceHold,
   openWorkFromSnapshot,
   runCheckoutReaper,
+  UNASSIGNED_MIN_RETENTION_MS,
 } from "./checkout-reaper.js";
 import { formatBytes } from "./fs-utils.js";
 import {
@@ -65,12 +67,15 @@ import { FileSessionStore, migrateLegacySessionStore } from "./session-store.js"
 import { LOG_FILE_NAME, migrateLegacyState, STATE_DIR_NAME } from "./state-migration.js";
 import { DashboardServer } from "./dashboard-server.js";
 import { FleetMember, NOTE_CLAUDE, NotEnrolled, projectOf } from "./fleet/member.js";
+import { machineProbe } from "./fleet/system-monitor.js";
+import { describeCylinderCeiling, MemoryHold, resolveMemoryPerCylinderBytes } from "./memory-guard.js";
 import { RESTART_EXIT_CODE } from "./fleet/update.js";
 import type { GitHubTokenSource } from "./github-gateway.js";
 import type { MemberConfig } from "./shared/protocol.js";
 import { DashboardApprovals, decideApproval } from "./dashboard-approval.js";
 import { AnthropicUsageMonitor, USAGE_POLL_INTERVAL_MS } from "./anthropic-usage.js";
 import { resolveDashboardTitle } from "./dashboard-title.js";
+import { resolveDashboardFullscreen } from "./dashboard-browser.js";
 import { globalEventEmitter, EventEmitter } from "./event-emitter.js";
 import {
   broadcastRepositorySnapshot,
@@ -728,9 +733,19 @@ interface CheckoutUpkeep {
   rootDir: string;
   /** `min_free_disk_gb`, in bytes; 0 turns the low-disk eviction and hold off. */
   minFreeBytes: number;
+  /**
+   * The global `checkout_retention_hours`, in milliseconds, but never less than
+   * a day: how long a checkout of a repository no longer worked here sits
+   * untouched before it goes.
+   */
+  unassignedRetentionMs: number;
+  /** When the last pass began (epoch millis); 0 before the first. */
+  lastPassAtMs: number;
   /** Shared with the planner — see `reserveUnclaimed`. */
   reservations: Set<string>;
   diskHold: DiskSpaceHold;
+  /** Holds new work while less memory is to be had than one more session takes. */
+  memoryHold: MemoryHold;
   dryRun: boolean;
 }
 
@@ -741,6 +756,8 @@ interface CheckoutUpkeep {
  * project's `checkout_retention_hours`; then, if the disk is still short of
  * `min_free_disk_gb`, evict idle ones least recently used first, across every
  * project, and if even that is not enough hold new work until there is room.
+ * The checkouts of a repository no longer worked here go too, once they have
+ * sat untouched for the global `checkout_retention_hours`.
  * Each removal, and the space it freed, is a maintenance bullet.
  */
 async function runCheckoutMaintenance(
@@ -754,6 +771,7 @@ async function runCheckoutMaintenance(
   section("Checkouts");
   note(`looking for finished and idle checkouts under ${upkeep.rootDir}…`);
   const nowMs = Date.now();
+  upkeep.lastPassAtMs = nowMs;
   const report = await runCheckoutReaper({
     projects: contexts.map((ctx) => ({
       repoKey: ctx.repoKey,
@@ -766,6 +784,10 @@ async function runCheckoutMaintenance(
     })),
     checkoutRootDir: upkeep.rootDir,
     minFreeBytes: upkeep.minFreeBytes,
+    unassignedRetentionMs: upkeep.unassignedRetentionMs,
+    // Read live: a repository can be assigned back to a fleet member mid-pass.
+    currentProjectDirs: () =>
+      contexts.map((ctx) => path.join(upkeep.rootDir, `${ctx.config.owner}-${ctx.config.repo}`)),
     claimedActions,
     reservations: upkeep.reservations,
     dryRun: upkeep.dryRun,
@@ -1113,7 +1135,13 @@ async function runEngine(
         }
         // Across every project at once: they share the disk, so eviction
         // under pressure goes least recently used first over all of them.
-        if (maintained) {
+        // With no project at all there is no project maintenance to follow,
+        // but the checkouts of the repositories that were worked still need
+        // clearing: a fleet member whose every repository was assigned away
+        // kept them all for good. Once a cycle, then.
+        const noProjectsDue =
+          contexts.length === 0 && Date.now() - upkeep.lastPassAtMs >= globalCycleMinimumMs;
+        if (maintained || noProjectsDue) {
           try {
             await runCheckoutMaintenance(contexts, claimedActions, upkeep, shutdownSignal, emitter);
           } catch (error) {
@@ -1184,6 +1212,38 @@ async function runEngine(
         });
         if (isOnceMode) {
           write(`Engine ${engineIndex + 1}: shutdown — the disk is short of space in --once mode.`);
+          emitter.emit("engine-shutdown", { engineIndex });
+          return;
+        }
+        await idleWait(waitMs);
+        continue;
+      }
+
+      // ── Low-memory hold ────────────────────────────────────────────────────
+      // Less memory is to be had than one more Claude session takes: a run
+      // started now would push the machine into swap, and on to its
+      // out-of-memory killer, which takes what it pleases. Start none until a
+      // later look finds room. Work already under way carries on.
+      const memoryChange = await upkeep.memoryHold.check();
+      const lowMemory = upkeep.memoryHold.active;
+      if (memoryChange === "held" && lowMemory !== undefined) {
+        write(
+          `⏸ only ${formatBytes(lowMemory.availableBytes)} of memory to be had, less than one more Claude ` +
+            `session takes (${formatBytes(lowMemory.minAvailableBytes)}, memory_per_cylinder_gb) — no new work ` +
+            `will be started until there is more. Work under way carries on.`,
+        );
+      } else if (memoryChange === "released") {
+        write(`▶ enough memory to be had again — resuming work.`);
+      }
+      if (lowMemory !== undefined) {
+        const waitMs = Math.max(Math.min(globalCycleMinimumMs, 30_000), 5000);
+        emitter.emit("engine-idle", {
+          engineIndex,
+          reason: "low memory",
+          nextCycleAtMs: Date.now() + waitMs,
+        });
+        if (isOnceMode) {
+          write(`Engine ${engineIndex + 1}: shutdown — the machine is short of memory in --once mode.`);
           emitter.emit("engine-shutdown", { engineIndex });
           return;
         }
@@ -1285,6 +1345,12 @@ async function runEngine(
             actionIndex: engineIndex + 1,
             totalActions: globalMaxConcurrency,
             repo: ctx.repoKey,
+            // The work it was on, as its action-start said: the dashboard
+            // clears an earlier failure on it (#57) even when a reconnect's
+            // replay has lost the start.
+            issueNumber: action.issueNumber ?? null,
+            pullRequestNumber:
+              action.type !== "start-implementation" ? action.pullRequestNumber : null,
             noCommitsPushed: result.noCommitsPushed || false,
             // A squash-merge GitHub refused for a stale base (#40) completed
             // nominally but merged nothing: the dashboard must not say merged.
@@ -1489,6 +1555,12 @@ async function main(): Promise<void> {
   let fleetExitCode = 0;
 
   const envConfig = fleet ? fleet.envConfig() : loadEnvConfig();
+  // A fleet member's screen shows its dashboard and nothing else (#75).
+  const dashboardFullscreen = resolveDashboardFullscreen({
+    argv,
+    setting: envConfig.dashboard_fullscreen,
+    fleet: fleet !== null,
+  });
 
   // ── Validate Claude authentication before opening the browser ─────────────
   let authResult = await validateClaudeAuth();
@@ -1555,7 +1627,14 @@ async function main(): Promise<void> {
   }
 
   // ── Build one runtime context per configured project ──────────────────────
-  const globalMaxConcurrency = envConfig.max_concurrency ?? 3;
+  // Never more cylinders than the machine's memory holds (memory-guard.ts).
+  const memoryPerCylinderBytes = resolveMemoryPerCylinderBytes(envConfig);
+  const pool = describeCylinderCeiling({
+    requested: envConfig.max_concurrency ?? 3,
+    totalBytes: os.totalmem(),
+    perCylinderBytes: memoryPerCylinderBytes,
+  });
+  const globalMaxConcurrency = pool.cylinders;
   const globalCycleMinimumMs = Math.round((envConfig.cycle_minimum_seconds ?? 60) * 1000);
   // A fleet member's repositories change while it runs, so its dashboard
   // always says which repository a piece of work is in.
@@ -1638,10 +1717,12 @@ async function main(): Promise<void> {
         // finds the new one by itself: a new window is opened only when, a few
         // seconds on, nothing has.
         setTimeout(() => {
-          if (dashboard.clientCount() === 0) void dashboard.openBrowser().catch(() => undefined);
+          if (dashboard.clientCount() === 0) {
+            void dashboard.openBrowser({ fullscreen: dashboardFullscreen }).catch(() => undefined);
+          }
         }, 8_000).unref();
       } else {
-        await dashboard.openBrowser();
+        await dashboard.openBrowser({ fullscreen: dashboardFullscreen });
       }
     }
     dashboardReady = true;
@@ -1682,8 +1763,10 @@ async function main(): Promise<void> {
   if (once) modeNotes.push("--once");
   if (dryRun) modeNotes.push("--dry-run");
   if (noBrowser) modeNotes.push("--no-browser");
+  else if (dashboardFullscreen) modeNotes.push("fullscreen dashboard");
   write(
     `cycle-minimum: ${formatDuration(globalCycleMinimumMs)} · pool: ${globalMaxConcurrency} cylinder(s)` +
+      (pool.note !== undefined ? ` (${pool.note})` : "") +
       (modeNotes.length > 0 ? ` · mode: ${modeNotes.join(", ")}` : ""),
   );
   const minFreeBytes = resolveMinFreeDiskBytes(envConfig);
@@ -1763,8 +1846,14 @@ async function main(): Promise<void> {
   const upkeep: CheckoutUpkeep = {
     rootDir: defaultCheckoutRootDir(),
     minFreeBytes,
+    unassignedRetentionMs: Math.max(
+      UNASSIGNED_MIN_RETENTION_MS,
+      Math.round((envConfig.checkout_retention_hours ?? DEFAULT_CHECKOUT_RETENTION_HOURS) * 3_600_000),
+    ),
+    lastPassAtMs: 0,
     reservations: new Set<string>(),
     diskHold: new DiskSpaceHold(),
+    memoryHold: new MemoryHold(() => machineProbe().availableMemory(), memoryPerCylinderBytes),
     dryRun,
   };
 
@@ -1813,7 +1902,10 @@ async function main(): Promise<void> {
           // What an engine is running on it holds its own reference, and finishes.
           if (index >= 0) contexts.splice(index, 1);
           emitter.emit("project-removed", { repo });
-          write(`${repo} is no longer assigned to this member: what is running on it is left to finish.`);
+          write(
+            `${repo} is no longer assigned to this member: what is running on it is left to finish, ` +
+              `and its checkouts are removed once they have sat unused for ${formatDuration(upkeep.unassignedRetentionMs)}.`,
+          );
         }
         for (const repo of added) {
           const ctx = makeContext(projectOf(repo));

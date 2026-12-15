@@ -1338,7 +1338,7 @@ async function runEngine(
             // replay has lost the start.
             issueNumber: action.issueNumber ?? null,
             pullRequestNumber:
-              action.type !== "start-implementation" ? action.pullRequestNumber : null,
+              action.type !== "start-implementation" ? (action.pullRequestNumber ?? null) : null,
             noCommitsPushed: result.noCommitsPushed || false,
             // A squash-merge GitHub refused for a stale base (#40) completed
             // nominally but merged nothing: the dashboard must not say merged.

@@ -160,7 +160,7 @@ The platform is serverless, and one Terraform root:
 | Its state | one DynamoDB table |
 | Sign-in | Outright Mental ID (`id.outrightmental.com`), by OpenID Connect: the console is its public client `shipyard`, and the API takes only access tokens issued for that client. Nothing of it is owned here. |
 | The GitHub App's key | SSM, written when you connect GitHub; never in the table or the repository |
-| The fleet's Claude quota | told to Signal as each member reads it, by the function as the role it runs as: the request is signed, and no token is held anywhere. Signal's own Terraform (`outrightmental/operations`) publishes the route's address and ARN in SSM (`/signal/tell-by-role/url`, `/signal/tell-by-role/arn`), so it is applied first. An older deploy read a token from `/shipyard/signal-tell-token`: if that parameter was ever written, nothing reads it now and the operator can delete it |
+| The fleet's Claude quota | told to Signal as each member reads it, by the function as the role it runs as: the request is signed, and no token is held anywhere. Each reading names its account by a digest of the login's address, which the member asks Anthropic's profile endpoint for once per login token, and Signal matches it to the subscription whose address it holds: the address never leaves the machine. Signal's own Terraform (`outrightmental/operations`) publishes the route's address and ARN in SSM (`/signal/tell-by-role/url`, `/signal/tell-by-role/arn`), so it is applied first. An older deploy read a token from `/shipyard/signal-tell-token`: if that parameter was ever written, nothing reads it now and the operator can delete it |
 
 Three Terraform roots, all in the studio's shared state bucket:
 

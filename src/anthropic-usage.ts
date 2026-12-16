@@ -6,6 +6,7 @@ import {
   type ClaudeAuthResult,
   type ClockTimeRef,
 } from "./claude-agent.js";
+import { createHash } from "node:crypto";
 import type { EventEmitter } from "./event-emitter.js";
 
 // ─── Live Claude account usage (#254) ────────────────────────────────────────
@@ -17,6 +18,12 @@ import type { EventEmitter } from "./event-emitter.js";
 
 /** Anthropic's report of a Claude account's rolling usage windows. */
 export const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+
+/**
+ * Who a Claude login token belongs to: the account's profile, read once per
+ * token so each reading can say which account it is of (`loginDigest`).
+ */
+export const ANTHROPIC_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 
 /** OAuth-authenticated requests to the endpoint must opt in to this beta. */
 const ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20";
@@ -90,6 +97,14 @@ export interface UsageReading {
    * carries none: its numbers are the last good reading's, not a response's.
    */
   windows?: Record<string, UsageWindowReading>;
+  /**
+   * Which Claude account the reading is of: the digest of the login's address
+   * (`loginDigest`), never the address. Only on an "ok" reading, and only once
+   * the profile endpoint has said whose the token is. Signal matches it against
+   * the address the operator recorded for each subscription, so a machine is
+   * counted for the account it is signed in to, whichever that is today.
+   */
+  login?: string;
   /** Why this reading has no fresh numbers, for the gauge's tooltip; empty when status is "ok". */
   reason: string;
   /**
@@ -275,6 +290,58 @@ export async function fetchAnthropicUsage(
   return { status: "ok", ...parsed, fetchedAtMs: clock(), windows: parseUsageWindows(body), reason: "" };
 }
 
+/** What a login's address is prefixed with before it is digested: Signal digests the address it holds the same way. */
+const LOGIN_DIGEST_PREFIX = "claude-login:";
+
+/**
+ * The digest a reading names its account by: SHA-256, in hex, of the login's
+ * address, trimmed and in lower case, after `claude-login:`. Signal works out
+ * the same digest from the address it holds for each subscription and compares
+ * the two; the address itself never leaves the machine.
+ */
+export function loginDigest(email: string): string {
+  return createHash("sha256").update(LOGIN_DIGEST_PREFIX + email.trim().toLowerCase()).digest("hex");
+}
+
+/**
+ * Whose a token is, by the profile endpoint: the digest of its account's
+ * address (`loginDigest`). `settled` is false when the endpoint could not be
+ * asked or did not answer 200, so the question is put again later; an answer
+ * with no address in it settles it as null. Never throws, and nothing the
+ * endpoint says is kept but the digest.
+ */
+export async function fetchLoginDigest(
+  token: string,
+  options: Pick<FetchUsageOptions, "fetchImpl" | "timeoutMs"> = {},
+): Promise<{ settled: boolean; login: string | null }> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    const response = await fetchImpl(ANTHROPIC_PROFILE_URL, {
+      method: "GET",
+      headers: {
+        Authorization: "Bearer " + token,
+        "anthropic-beta": ANTHROPIC_OAUTH_BETA,
+        Accept: "application/json",
+        "User-Agent": "shipyard",
+      },
+      signal: AbortSignal.timeout(options.timeoutMs ?? USAGE_REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return { settled: false, login: null };
+    }
+    const body: unknown = await response.json();
+    const account = typeof body === "object" && body !== null ? (body as Record<string, unknown>)["account"] : undefined;
+    const email = typeof account === "object" && account !== null ? (account as Record<string, unknown>)["email"] : undefined;
+    return { settled: true, login: typeof email === "string" && email.includes("@") ? loginDigest(email) : null };
+  } catch {
+    return { settled: false, login: null };
+  }
+}
+
+/** A profile that could not be read is asked for again after this long, not on every poll. */
+const LOGIN_RETRY_MS = 10 * 60_000;
+
 /** Reads the Claude CLI's stored credentials blob; see `readClaudeCredentials`. */
 export type ClaudeCredentialsReader = () => Promise<{ raw: string } | ClaudeAuthResult>;
 
@@ -390,6 +457,8 @@ export interface UsageMonitorOptions {
   readCredentials?: ClaudeCredentialsReader;
   /** Told, in one line, whenever a reading changes what the gauge says. */
   log?: (line: string) => void;
+  /** Whose a token is; by default, the profile endpoint (`fetchLoginDigest`). */
+  readLogin?: (token: string) => Promise<{ settled: boolean; login: string | null }>;
 }
 
 /**
@@ -410,6 +479,9 @@ export class AnthropicUsageMonitor {
   private running = false;
   private last: UsageReading | null = null;
   private lastOk: UsageReading | null = null;
+  private readonly readLogin: (token: string) => Promise<{ settled: boolean; login: string | null }>;
+  /** Whose the last token read with was: kept by a digest of the token, never the token. */
+  private known: { token: string; login: string | null; settled: boolean; askedAtMs: number } | null = null;
 
   constructor(options: UsageMonitorOptions) {
     this.token = options.token?.trim() ?? "";
@@ -422,6 +494,7 @@ export class AnthropicUsageMonitor {
     };
     this.readCredentials = options.readCredentials ?? readClaudeCredentials;
     this.log = options.log;
+    this.readLogin = options.readLogin ?? ((token) => fetchLoginDigest(token, this.fetchOptions));
   }
 
   /** True when env.yaml sets a token; otherwise the Claude CLI's login is used. */
@@ -492,17 +565,49 @@ export class AnthropicUsageMonitor {
   }
 
   private async read(): Promise<UsageReading> {
+    let token: string;
+    let tokenLabel: string;
     if (this.configured) {
-      return fetchAnthropicUsage(this.token, { ...this.fetchOptions, tokenLabel: CONFIGURED_TOKEN_LABEL });
+      token = this.token;
+      tokenLabel = CONFIGURED_TOKEN_LABEL;
+    } else {
+      let login: Awaited<ReturnType<typeof readClaudeLoginToken>>;
+      try {
+        login = await readClaudeLoginToken(this.clock(), this.readCredentials);
+      } catch {
+        login = { status: "unavailable", reason: "could not read the Claude CLI login" };
+      }
+      if (!("token" in login)) return readingWithoutNumbers(login.status, login.reason, this.clock(), login.clockTimes);
+      token = login.token;
+      tokenLabel = CLAUDE_LOGIN_LABEL;
     }
-    let login: Awaited<ReturnType<typeof readClaudeLoginToken>>;
+    const reading = await fetchAnthropicUsage(token, { ...this.fetchOptions, tokenLabel });
+    if (reading.status !== "ok") return reading;
+    const login = await this.loginOf(token);
+    return login === null ? reading : { ...reading, login };
+  }
+
+  /**
+   * Whose a token is: asked of the profile endpoint once for each token, so once
+   * each time the CLI renews its login, or a few hours apart. A switch of login
+   * brings a new token, and with it the new account. A question that could not
+   * be answered is put again after `LOGIN_RETRY_MS`, never on every poll.
+   */
+  private async loginOf(token: string): Promise<string | null> {
+    const key = createHash("sha256").update(token).digest("hex");
+    const nowMs = this.clock();
+    const known = this.known?.token === key ? this.known : null;
+    if (known !== null && (known.settled || nowMs - known.askedAtMs < LOGIN_RETRY_MS)) return known.login;
+    let answer: { settled: boolean; login: string | null };
     try {
-      login = await readClaudeLoginToken(this.clock(), this.readCredentials);
+      answer = await this.readLogin(token);
     } catch {
-      login = { status: "unavailable", reason: "could not read the Claude CLI login" };
+      answer = { settled: false, login: null };
     }
-    if (!("token" in login)) return readingWithoutNumbers(login.status, login.reason, this.clock(), login.clockTimes);
-    return fetchAnthropicUsage(login.token, { ...this.fetchOptions, tokenLabel: CLAUDE_LOGIN_LABEL });
+    // A failed question keeps what this token was last known to be.
+    const login = answer.settled ? answer.login : known?.login ?? null;
+    this.known = { token: key, login, settled: answer.settled, askedAtMs: nowMs };
+    return login;
   }
 
   private async pollAndReschedule(): Promise<void> {

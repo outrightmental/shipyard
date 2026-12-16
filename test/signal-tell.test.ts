@@ -81,7 +81,7 @@ const BOTH = {
   seven_day: { usedPercent: 12, resetsAtMs: WEEKLY_RESET },
 };
 
-test("a member's live reading is told to Signal: every window, the member, and nothing about whose account it is", async () => {
+test("a member's live reading is told to Signal: every window and the member, and no login a member does not know", async () => {
   const t = tellingPlatform();
   const atlas = await enrollMachine(t, "max-1");
 
@@ -135,6 +135,51 @@ test("a member's live reading is told to Signal: every window, the member, and n
   });
   assert.equal(row?.["at"], "2026-11-15T12:00:00.000Z");
   assert.deepEqual(t.logs.filter((line) => line.includes("signal")), [], "a telling that went well says nothing");
+});
+
+const LOGIN_A = "a".repeat(64);
+const LOGIN_B = "b".repeat(64);
+
+test("the login a member learned is told with its reading, and kept as told", async () => {
+  const t = tellingPlatform();
+  const atlas = await enrollMachine(t, "max-1");
+
+  await post(t, atlas.token, [reading(t, BOTH, { login: LOGIN_A })]);
+  const quota = (told(t)[0]!.body["quotas"] as Array<Record<string, unknown>>)[0]!;
+  assert.equal(quota["login"], LOGIN_A);
+  assert.equal((await t.table.get(`TOLD#${atlas.memberId}`, "signal-quota"))?.["login"], LOGIN_A);
+});
+
+test("a change of login is told at once, though no number moved", async () => {
+  const t = tellingPlatform();
+  const atlas = await enrollMachine(t, "max-1");
+
+  await post(t, atlas.token, [reading(t, BOTH, { login: LOGIN_A })]);
+  t.advance(MINUTE);
+  await post(t, atlas.token, [reading(t, BOTH, { login: LOGIN_A })]);
+  assert.equal(told(t).length, 1, "the same account and the same numbers wait for the quarter hour");
+  t.advance(MINUTE);
+  await post(t, atlas.token, [reading(t, BOTH, { login: LOGIN_B })]);
+  assert.equal(told(t).length, 2);
+  assert.equal((told(t)[1]!.body["quotas"] as Array<Record<string, unknown>>)[0]!["login"], LOGIN_B);
+  t.advance(MINUTE);
+  await post(t, atlas.token, [reading(t, BOTH)]);
+  assert.equal(told(t).length, 3, "a login no longer known is news too");
+  assert.ok(!("login" in (told(t)[2]!.body["quotas"] as Array<Record<string, unknown>>)[0]!));
+});
+
+test("a login that is not a digest is not sent", async () => {
+  const t = tellingPlatform();
+  const atlas = await enrollMachine(t, "max-1");
+
+  for (const login of ["someone@example.com", "A".repeat(64), "a".repeat(63), 42]) {
+    t.advance(SIGNAL_RETELL_AFTER_MS);
+    await post(t, atlas.token, [reading(t, BOTH, { login })]);
+  }
+  for (const request of told(t)) {
+    assert.ok(!("login" in (request.body["quotas"] as Array<Record<string, unknown>>)[0]!));
+    assert.ok(!JSON.stringify(request.body).includes("@"));
+  }
 });
 
 test("an unchanged reading is not told again inside a quarter of an hour, and is told once it has passed", async () => {

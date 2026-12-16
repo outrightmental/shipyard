@@ -489,6 +489,10 @@ function describeAction(
       return `Resolve merge conflicts in PR #${action.pullRequestNumber}${issueContext} via Claude (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`;
     case "request-review":
       return `Request human review on PR #${action.pullRequestNumber}${issueContext} (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`;
+    case "halt":
+      return action.pullRequestNumber !== undefined
+        ? `Halt PR #${action.pullRequestNumber}${issueContext} for a person after ${action.agentRuns} agent runs (${gitHubClient.pullRequestUrl(action.pullRequestNumber)})`
+        : `Halt issue #${action.issueNumber}${issueSuffix} for a person after ${action.agentRuns} agent runs${action.issueNumber !== undefined ? ` (${gitHubClient.issueUrl(action.issueNumber)})` : ""}`;
   }
 }
 
@@ -1286,7 +1290,7 @@ async function runEngine(
           type: action.type,
           issueNumber: action.issueNumber ?? null,
           pullRequestNumber:
-            action.type !== "start-implementation" ? action.pullRequestNumber : null,
+            action.type !== "start-implementation" ? (action.pullRequestNumber ?? null) : null,
           // Titles travel with the cylinder so the dashboard can still draw a
           // pill for work whose issue or PR has since left GitHub's open lists.
           issueTitle:
@@ -1294,7 +1298,7 @@ async function runEngine(
               ? (snapshot.issues.find((i) => i.number === action.issueNumber)?.title ?? null)
               : null,
           pullRequestTitle:
-            action.type !== "start-implementation"
+            action.type !== "start-implementation" && action.pullRequestNumber !== undefined
               ? (snapshot.pullRequests.find((p) => p.number === action.pullRequestNumber)?.title ?? null)
               : null,
           model: action.type === "squash-merge"
@@ -1334,7 +1338,7 @@ async function runEngine(
             // replay has lost the start.
             issueNumber: action.issueNumber ?? null,
             pullRequestNumber:
-              action.type !== "start-implementation" ? action.pullRequestNumber : null,
+              action.type !== "start-implementation" ? (action.pullRequestNumber ?? null) : null,
             noCommitsPushed: result.noCommitsPushed || false,
             // A squash-merge GitHub refused for a stale base (#40) completed
             // nominally but merged nothing: the dashboard must not say merged.

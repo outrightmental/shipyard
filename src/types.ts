@@ -137,7 +137,15 @@ export type AgentSessionPhase =
    * responds by scheduling a `resolve-conflicts` action to bring the branch
    * up to date, then resumes the normal review-and-merge flow.
    */
-  | "rebase-needed";
+  | "rebase-needed"
+  /**
+   * Shipyard stopped working this PR (or issue) at its run limit and waits for
+   * a person: it had run `MAX_AGENT_RUNS` agent sessions on the work without
+   * finishing it. Recorded by the `halt` action, with one comment saying so.
+   * Nothing more is planned until a person comments on the PR (or touches the
+   * issue) or pushes to its branch.
+   */
+  | "halted";
 
 export type AgentSessionStatus = "in_progress" | "completed" | "failed";
 
@@ -159,6 +167,13 @@ export interface AgentSessionResult {
    * branch. False when the review found nothing to change.
    */
   madeChanges?: boolean;
+  /** For a `halted` session: how many agent runs the work had taken. */
+  agentRuns?: number;
+  /**
+   * For a failed run: a Claude usage limit turned it away, so it ran nothing
+   * and does not count against `MAX_AGENT_RUNS`.
+   */
+  usageLimited?: boolean;
 }
 
 export interface AgentSession {
@@ -222,6 +237,20 @@ export type OrchestratorAction =
       pullRequestNumber: number;
       /** Human reviewer logins to request review from. */
       reviewers: string[];
+    }
+  | {
+      /**
+       * Stop at the run limit and wait for a person: record a `halted` session
+       * and say so in one comment on the PR (or the issue, when there is no
+       * PR). Runs no agent.
+       */
+      type: "halt";
+      issueNumber: number | undefined;
+      /** Undefined when the work has no PR yet. */
+      pullRequestNumber: number | undefined;
+      pullRequestHeadSha: string | undefined;
+      /** Agent runs the work has taken since it was last resumed. */
+      agentRuns: number;
     };
 
 export interface OrchestratorPlan {

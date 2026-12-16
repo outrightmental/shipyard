@@ -10,6 +10,7 @@ import type {
   AgentSessionStatus,
 } from "./types.js";
 import { replaceFileCrossPlatform } from "./fs-utils.js";
+import { AGENT_RUN_PHASES, MAX_AGENT_RUNS } from "./orchestrator.js";
 
 interface SessionState {
   sessions: AgentSession[];
@@ -76,12 +77,48 @@ function getSessionSortTimestamp(session: AgentSession): number {
   return Date.parse(session.updatedAt);
 }
 
+/** The pieces of work a session belongs to: its issue and its PR. */
+function workKeysOf(session: AgentSession): string[] {
+  const keys: string[] = [];
+  if (session.issueNumber !== undefined) keys.push(`issue:${session.issueNumber}`);
+  if (session.pullRequestNumber !== undefined) keys.push(`pr:${session.pullRequestNumber}`);
+  return keys;
+}
+
+/**
+ * Keeps every active session and the `MAX_PERSISTED_TERMINAL_SESSIONS` most
+ * recent finished ones, plus what the run limit (`MAX_AGENT_RUNS`) is counted
+ * from, which that window alone would lose: the latest `halted` session of
+ * every piece of work, so halted work stays halted however much else runs, and
+ * the latest `MAX_AGENT_RUNS` agent runs of every piece of work in the window,
+ * so work looping alongside other loops still reaches the limit.
+ */
 function pruneSessions(sessions: AgentSession[]): AgentSession[] {
   const activeSessions = sessions.filter(isActiveSession);
-  const terminalSessions = [...sessions]
+  const terminalByRecency = [...sessions]
     .filter((session) => !isActiveSession(session))
-    .sort((left, right) => getSessionSortTimestamp(right) - getSessionSortTimestamp(left))
-    .slice(0, MAX_PERSISTED_TERMINAL_SESSIONS);
+    .sort((left, right) => getSessionSortTimestamp(right) - getSessionSortTimestamp(left));
+  const recent = terminalByRecency.slice(0, MAX_PERSISTED_TERMINAL_SESSIONS);
+  const kept = new Set(recent);
+
+  const recentWork = new Set(recent.flatMap(workKeysOf));
+  const haltedWork = new Set<string>();
+  const runsKept = new Map<string, number>();
+  for (const session of terminalByRecency) {
+    const keys = workKeysOf(session);
+    if (session.phase === "halted" && keys.some((key) => !haltedWork.has(key))) {
+      kept.add(session);
+      for (const key of keys) haltedWork.add(key);
+    }
+    if (AGENT_RUN_PHASES.has(session.phase)) {
+      const counted = keys.filter((key) => recentWork.has(key) && (runsKept.get(key) ?? 0) < MAX_AGENT_RUNS);
+      if (counted.length > 0) {
+        kept.add(session);
+        for (const key of counted) runsKept.set(key, (runsKept.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  const terminalSessions = terminalByRecency.filter((session) => kept.has(session));
 
   return [...activeSessions, ...terminalSessions].sort(
     (left, right) => getSessionSortTimestamp(left) - getSessionSortTimestamp(right),
@@ -271,7 +308,7 @@ export class FileSessionStore {
     });
   }
 
-  async failSession(sessionId: string): Promise<AgentSession | undefined> {
+  async failSession(sessionId: string, result?: AgentSessionResult): Promise<AgentSession | undefined> {
     return this.serialize(async () => {
       const sessions = await this.load();
       const session = sessions.find((candidate) => candidate.id === sessionId);
@@ -283,6 +320,7 @@ export class FileSessionStore {
       session.status = "failed";
       session.updatedAt = failedAt;
       session.completedAt = failedAt;
+      if (result !== undefined) session.result = { ...session.result, ...result };
       await this.saveLocked(sessions);
       return session;
     });

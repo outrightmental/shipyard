@@ -36,10 +36,15 @@ import { signedHeaders } from "./sigv4.js";
  * whether anything was refused, and how many readings it counted. A reading
  * Signal refused is not kept as told, and the log says `refused`.
  *
- * WHO IT IS OF. A fleet member, by its id, and the name the operator gave it.
- * Shipyard does not know which Claude account a machine is signed in to, and
- * says nothing about it: Signal is where a member is assigned to an account.
- * A name that holds an address is not sent.
+ * WHO IT IS OF. A fleet member, by its id, and the name the operator gave it,
+ * and the account the member is signed in to, as the member found out from
+ * Anthropic's profile endpoint: the digest of the login's address (`login`,
+ * src/anthropic-usage.ts `loginDigest`), never the address. Signal matches the
+ * digest to the subscription whose address it holds, so a machine that switches
+ * logins is counted for its new account by its next reading. A member that has
+ * not learned its account sends none, and Signal then counts the reading for
+ * the account the member is assigned to there. A name that holds an address is
+ * not sent. A change of account is told at once, as a change of numbers is.
  *
  * IT NEVER HOLDS A MEMBER UP. The request and its answer are given three
  * seconds between them and no more, and whatever goes wrong is a log line
@@ -84,7 +89,12 @@ interface QuotaWindow {
 interface QuotaReading {
   fetchedAtMs: number;
   windows: Record<string, QuotaWindow>;
+  /** The digest of the login's address, where the member knows it. */
+  login?: string;
 }
+
+/** A login's digest as a member sends it: SHA-256, in hex. */
+const LOGIN_DIGEST = /^[0-9a-f]{64}$/;
 
 /** The member a reading is of: the two things Shipyard knows about whose it is. */
 export interface QuotaMember {
@@ -103,6 +113,8 @@ export interface SignalQuotaReport {
     name?: string;
     /** When the member took the reading. */
     readAt: string;
+    /** The digest of the login's address: which account the reading is of. Absent when the member does not know. */
+    login?: string;
     windows: Record<string, { usedPct: number; resetsAt: string | null }>;
   }>;
 }
@@ -165,7 +177,8 @@ export function freshQuotaReading(events: readonly WireEvent[]): QuotaReading | 
     if (fetchedAtMs === null) continue;
     const windows = windowsOf(data);
     if (Object.keys(windows).length === 0) continue;
-    return { fetchedAtMs, windows };
+    const login = data["login"];
+    return { fetchedAtMs, windows, ...(typeof login === "string" && LOGIN_DIGEST.test(login) ? { login } : {}) };
   }
   return null;
 }
@@ -186,8 +199,10 @@ function sameReset(a: number | null, b: number | null): boolean {
 }
 
 /** Whether a reading says anything Signal was not last told, or it is time Signal heard again. */
-function due(row: Record<string, unknown> | null, now: Record<string, ToldWindow>, nowMs: number): boolean {
+function due(row: Record<string, unknown> | null, now: Record<string, ToldWindow>, login: string | null, nowMs: number): boolean {
   if (row === null) return true;
+  // Another account is news however little its numbers moved.
+  if ((typeof row["login"] === "string" ? row["login"] : null) !== login) return true;
   const toldAtMs = typeof row["at"] === "string" ? Date.parse(row["at"]) : Number.NaN;
   // A clock that went backwards is no reason to keep quiet.
   if (!Number.isFinite(toldAtMs) || nowMs - toldAtMs >= SIGNAL_RETELL_AFTER_MS || nowMs < toldAtMs) return true;
@@ -220,6 +235,7 @@ export function signalQuotaReport(member: QuotaMember, reading: QuotaReading, no
       member: member.id,
       ...(name !== null ? { name } : {}),
       readAt: iso(reading.fetchedAtMs),
+      ...(reading.login !== undefined ? { login: reading.login } : {}),
       windows: Object.fromEntries(Object.entries(reading.windows).map(([id, window]) =>
         [id, { usedPct: window.usedPercent, resetsAt: window.resetsAtMs === null ? null : iso(window.resetsAtMs) }])),
     }],
@@ -348,7 +364,7 @@ export async function tellSignalQuota(p: Platform, member: QuotaMember, events: 
     if (credentials === null) return;
 
     const windows = toldWindows(reading);
-    if (!due(await p.table.get(toldPartition(member.id), TOLD_ROW), windows, nowMs)) return;
+    if (!due(await p.table.get(toldPartition(member.id), TOLD_ROW), windows, reading.login ?? null, nowMs)) return;
 
     const body = JSON.stringify(signalQuotaReport(member, reading, nowMs));
     // The request and the reading of its answer share the one bound.
@@ -391,6 +407,7 @@ export async function tellSignalQuota(p: Platform, member: QuotaMember, events: 
       at: iso(nowMs),
       readAt: iso(reading.fetchedAtMs),
       windows,
+      ...(reading.login !== undefined ? { login: reading.login } : {}),
     });
   } catch (error) {
     p.log(`signal tell ${member.id}: ${failureClass(error)}`);

@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { createHash } from "node:crypto";
+
 import {
+  ANTHROPIC_PROFILE_URL,
   ANTHROPIC_USAGE_URL,
   AnthropicUsageMonitor,
+  fetchLoginDigest,
+  loginDigest,
   USAGE_POLL_INTERVAL_MS,
   describeUsageChange,
   fetchAnthropicUsage,
@@ -62,6 +67,11 @@ function fakeFetch(respond: () => Response | Promise<Response>): { fetchImpl: ty
     return respond();
   }) as typeof fetch;
   return { fetchImpl, calls };
+}
+
+/** The calls made to the usage endpoint: a monitor also asks the profile endpoint whose its token is. */
+function usageCalls(calls: FetchCall[]): FetchCall[] {
+  return calls.filter((call) => call.url === ANTHROPIC_USAGE_URL);
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -441,8 +451,8 @@ test("AnthropicUsageMonitor without a token reads usage with the Claude CLI's ow
 
   assert.equal(monitor.tokenLabel, "the Claude CLI login");
   const reading = await monitor.poll();
-  assert.equal(calls.length, 1);
-  assert.equal(new Headers(calls[0]!.init?.headers).get("authorization"), "Bearer " + TOKEN);
+  assert.equal(usageCalls(calls).length, 1);
+  assert.equal(new Headers(usageCalls(calls)[0]!.init?.headers).get("authorization"), "Bearer " + TOKEN);
   assert.equal(reading.status, "ok");
   assert.equal(reading.usedPercent, 37);
   assert.ok(!JSON.stringify(events).includes(TOKEN), "a usage-update event leaked the login token");
@@ -459,7 +469,7 @@ test("AnthropicUsageMonitor re-reads the Claude login on every poll, so the CLI'
   await monitor.poll();
   assert.equal(reads(), 2);
   assert.deepEqual(
-    calls.map((call) => new Headers(call.init?.headers).get("authorization")),
+    usageCalls(calls).map((call) => new Headers(call.init?.headers).get("authorization")),
     ["Bearer first-token", "Bearer renewed-token"],
   );
 });
@@ -622,7 +632,9 @@ test("AnthropicUsageMonitor holds the last good numbers through failed reads, so
   let n = 0;
   const { fetchImpl } = fakeFetch(() => responses[n++]!());
   let now = NOW;
-  const monitor = new AnthropicUsageMonitor({ token: TOKEN, emitter, fetchImpl, clock: () => now });
+  // Whose the token is is not this test's question: the responses above are the usage endpoint's alone.
+  const readLogin = async () => ({ settled: true, login: null });
+  const monitor = new AnthropicUsageMonitor({ token: TOKEN, emitter, fetchImpl, clock: () => now, readLogin });
 
   await monitor.poll();
   now += 60_000;
@@ -764,7 +776,7 @@ test("AnthropicUsageMonitor.poll takes and publishes a single reading on demand"
   const monitor = new AnthropicUsageMonitor({ token: TOKEN, emitter, fetchImpl, clock: () => NOW });
 
   const reading = await monitor.poll();
-  assert.equal(calls.length, 1);
+  assert.equal(usageCalls(calls).length, 1);
   assert.equal(reading.status, "ok");
   assert.equal(events.length, 1);
   assert.deepEqual(events[0]!.data, reading);
@@ -930,4 +942,107 @@ test("AnthropicUsageMonitor keeps polling when its log throws", async () => {
   monitor.start();
   await waitFor(() => events.length >= 2);
   monitor.stop();
+});
+
+// ─── Whose account a reading is of ───────────────────────────────────────────
+
+const ADDRESS = "Seat.Two@Example.com";
+const PROFILE_BODY = { account: { uuid: "u-1", email: ADDRESS, full_name: "Someone" }, organization: { uuid: "o-1" } };
+
+/** A fetch that answers the usage endpoint with `OK_BODY` and the profile endpoint with `profile()`. */
+function accountFetch(profile: () => Response): { fetchImpl: typeof fetch; calls: FetchCall[] } {
+  return (() => {
+    const calls: FetchCall[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return String(input) === ANTHROPIC_PROFILE_URL ? profile() : jsonResponse(OK_BODY);
+    }) as typeof fetch;
+    return { fetchImpl, calls };
+  })();
+}
+
+test("loginDigest is SHA-256 of the trimmed, lower-case address after claude-login:", () => {
+  const expected = createHash("sha256").update("claude-login:seat.two@example.com").digest("hex");
+  assert.equal(loginDigest(ADDRESS), expected);
+  assert.equal(loginDigest(`  ${ADDRESS.toUpperCase()}\n`), expected);
+  assert.match(expected, /^[0-9a-f]{64}$/);
+});
+
+test("fetchLoginDigest reads the account's address from the profile endpoint and keeps only its digest", async () => {
+  const { fetchImpl, calls } = accountFetch(() => jsonResponse(PROFILE_BODY));
+  assert.deepEqual(await fetchLoginDigest(TOKEN, { fetchImpl }), { settled: true, login: loginDigest(ADDRESS) });
+  assert.equal(calls[0]!.url, ANTHROPIC_PROFILE_URL);
+  const headers = new Headers(calls[0]!.init?.headers);
+  assert.equal(headers.get("authorization"), "Bearer " + TOKEN);
+  assert.equal(headers.get("anthropic-beta"), "oauth-2025-04-20");
+});
+
+test("fetchLoginDigest settles a profile with no address as unknown, and leaves a failure unsettled", async () => {
+  assert.deepEqual(await fetchLoginDigest(TOKEN, { fetchImpl: accountFetch(() => jsonResponse({ account: {} })).fetchImpl }), { settled: true, login: null });
+  assert.deepEqual(await fetchLoginDigest(TOKEN, { fetchImpl: accountFetch(() => jsonResponse({}, 403)).fetchImpl }), { settled: false, login: null });
+  assert.deepEqual(await fetchLoginDigest(TOKEN, { fetchImpl: accountFetch(() => new Response("not json")).fetchImpl }), { settled: false, login: null });
+  const throwing = (async () => { throw new TypeError("offline"); }) as unknown as typeof fetch;
+  assert.deepEqual(await fetchLoginDigest(TOKEN, { fetchImpl: throwing }), { settled: false, login: null });
+});
+
+test("AnthropicUsageMonitor names the account of each live reading by its login's digest, and never the address", async () => {
+  const emitter = new EventEmitter();
+  const events = collectUsageEvents(emitter);
+  const { fetchImpl } = accountFetch(() => jsonResponse(PROFILE_BODY));
+  const { readCredentials } = fakeCredentials(claudeCredentials(TOKEN));
+  const monitor = new AnthropicUsageMonitor({ token: null, emitter, fetchImpl, clock: () => NOW, readCredentials });
+
+  const reading = await monitor.poll();
+  assert.equal(reading.login, loginDigest(ADDRESS));
+  assert.equal(events[0]!.data["login"], loginDigest(ADDRESS));
+  assert.ok(!JSON.stringify(events).toLowerCase().includes(ADDRESS.toLowerCase()), "the address left the machine");
+});
+
+test("AnthropicUsageMonitor asks whose a token is once, and again when the login is renewed or switched", async () => {
+  const emitter = new EventEmitter();
+  let profiles = 0;
+  const { fetchImpl } = accountFetch(() => {
+    profiles += 1;
+    return jsonResponse(profiles === 1 ? PROFILE_BODY : { account: { email: "seat.three@example.com" } });
+  });
+  const { readCredentials } = fakeCredentials(claudeCredentials("first"), claudeCredentials("first"), claudeCredentials("switched"));
+  const monitor = new AnthropicUsageMonitor({ token: null, emitter, fetchImpl, clock: () => NOW, readCredentials });
+
+  assert.equal((await monitor.poll()).login, loginDigest(ADDRESS));
+  assert.equal((await monitor.poll()).login, loginDigest(ADDRESS));
+  assert.equal(profiles, 1, "the same token is not asked about twice");
+  assert.equal((await monitor.poll()).login, loginDigest("seat.three@example.com"));
+  assert.equal(profiles, 2);
+});
+
+test("AnthropicUsageMonitor asks again after a failed profile read, but not on every poll", async () => {
+  const emitter = new EventEmitter();
+  let now = NOW;
+  let failing = true;
+  let profiles = 0;
+  const { fetchImpl } = accountFetch(() => {
+    profiles += 1;
+    return failing ? jsonResponse({}, 429) : jsonResponse(PROFILE_BODY);
+  });
+  const monitor = new AnthropicUsageMonitor({ token: TOKEN, emitter, fetchImpl, clock: () => now });
+
+  const first = await monitor.poll();
+  assert.equal(first.status, "ok", "a reading is told without its account rather than not at all");
+  assert.equal(first.login, undefined);
+  now += 60_000;
+  await monitor.poll();
+  assert.equal(profiles, 1);
+  failing = false;
+  now += 10 * 60_000;
+  assert.equal((await monitor.poll()).login, loginDigest(ADDRESS));
+  assert.equal(profiles, 2);
+});
+
+test("AnthropicUsageMonitor asks nobody whose a token is when the reading failed", async () => {
+  const emitter = new EventEmitter();
+  const { fetchImpl, calls } = fakeFetch(() => jsonResponse({}, 529));
+  const monitor = new AnthropicUsageMonitor({ token: TOKEN, emitter, fetchImpl, clock: () => NOW });
+
+  await monitor.poll();
+  assert.deepEqual(calls.map((call) => call.url), [ANTHROPIC_USAGE_URL]);
 });

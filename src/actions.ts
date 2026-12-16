@@ -1,10 +1,12 @@
 import {
   buildMergedPullRequestBody,
   DEFAULT_CHECKS_TIMEOUT_MS,
+  MAX_AGENT_RUNS,
   REVIEW_LABEL,
   reviewApprovalState,
 } from "./orchestrator.js";
 import { BaseBranchModifiedError } from "./github.js";
+import { isClaudeUsageLimitMessage } from "./claude-agent.js";
 import type {
   AgentSession,
   AgentSessionPhase,
@@ -153,7 +155,7 @@ export interface ActionSessionStore {
     pullRequestNumber?: number,
   ): Promise<unknown>;
   /** Mark a session failed, so an interrupted run still leaves a record. */
-  failSession?(sessionId: string): Promise<unknown>;
+  failSession?(sessionId: string, result?: AgentSessionResult): Promise<unknown>;
   /** Record the ISO timestamp of the most recent PR comment Shipyard has read. */
   setLastReadCommentAt?(pullRequestNumber: number, createdAt: string): Promise<void>;
   /** Returns the ids of comments Shipyard has already posted on a PR. */
@@ -335,6 +337,18 @@ export async function commentOnApproval(
   );
 }
 
+/** The one comment Shipyard posts when it halts a piece of work at the run limit. */
+export function haltComment(agentRuns: number, onPullRequest: boolean): string {
+  const resume = onPullRequest
+    ? "Comment here to say what to do and Shipyard resumes, handing your comment to the next run; pushing to the branch resumes it too."
+    : "Comment on this issue to say what to do, and Shipyard resumes.";
+  return (
+    `**Halted: this needs a person.** Shipyard has run ${agentRuns} agent sessions on this without finishing it, ` +
+    `which is its limit (${MAX_AGENT_RUNS}). It will do nothing more here until someone answers.\n\n` +
+    `${resume} Label it \`manual\` to keep Shipyard off it.`
+  );
+}
+
 export interface ExecuteActionResult {
   /**
    * True when a branch-modifying action (address-review-comments,
@@ -356,6 +370,26 @@ export interface ExecuteActionResult {
   mergeDeferred?: boolean;
 }
 
+/**
+ * Agent runs on an open PR whose failures would otherwise leave no session
+ * behind: each records its session only once it has succeeded. A failed one is
+ * recorded `failed` so it counts against `MAX_AGENT_RUNS` — a run that fails
+ * every time burns as much as one that succeeds. (`start-implementation` opens
+ * its own session before it runs and fails that.)
+ */
+type PullRequestAgentRun = Extract<
+  OrchestratorAction,
+  { type: "self-review" | "address-failing-checks" | "resolve-conflicts" }
+>;
+
+function isPullRequestAgentRun(action: OrchestratorAction): action is PullRequestAgentRun {
+  return (
+    action.type === "self-review" ||
+    action.type === "address-failing-checks" ||
+    action.type === "resolve-conflicts"
+  );
+}
+
 export async function executeAction(
   gitHubClient: ActionGitHubClient,
   sessionStore: ActionSessionStore,
@@ -367,7 +401,35 @@ export async function executeAction(
   if (dryRun) {
     return {};
   }
+  if (!isPullRequestAgentRun(action)) {
+    return runAction(gitHubClient, sessionStore, claudeAgentClient, action, context);
+  }
+  try {
+    return await runAction(gitHubClient, sessionStore, claudeAgentClient, action, context);
+  } catch (error) {
+    // A usage limit says nothing about the work: nothing ran, so nothing counts.
+    const message = error instanceof Error ? error.message : String(error);
+    if (!isClaudeUsageLimitMessage(message)) {
+      await sessionStore
+        .createSession({
+          issueNumber: action.issueNumber,
+          pullRequestNumber: action.pullRequestNumber,
+          phase: action.type,
+          status: "failed",
+        })
+        .catch(() => undefined);
+    }
+    throw error;
+  }
+}
 
+async function runAction(
+  gitHubClient: ActionGitHubClient,
+  sessionStore: ActionSessionStore,
+  claudeAgentClient: ActionClaudeAgentClient,
+  action: OrchestratorAction,
+  context: ExecuteActionContext,
+): Promise<ExecuteActionResult> {
   switch (action.type) {
     case "start-implementation": {
       const issue = findIssue(context, action.issueNumber);
@@ -427,7 +489,15 @@ export async function executeAction(
           draft: true,
         });
       } catch (error) {
-        if (sessionId !== undefined) await sessionStore.failSession?.(sessionId);
+        if (sessionId !== undefined) {
+          // A usage limit says nothing about the work: nothing ran, so it does
+          // not count against `MAX_AGENT_RUNS`.
+          const message = error instanceof Error ? error.message : String(error);
+          await sessionStore.failSession?.(
+            sessionId,
+            isClaudeUsageLimitMessage(message) ? { usageLimited: true } : undefined,
+          );
+        }
         // Implementation (or PR open) failed after we already moved the issue
         // to "In Progress". Without this revert the issue would be stuck:
         // the planner only picks up "Ready" issues, so it would never be
@@ -781,6 +851,29 @@ export async function executeAction(
         phase: "squash-merge",
         status: "completed",
         result: { pullRequestBody: mergedBody },
+      });
+      return {};
+    }
+
+    case "halt": {
+      const onPullRequest = action.pullRequestNumber !== undefined;
+      const body = haltComment(action.agentRuns, onPullRequest);
+      if (action.pullRequestNumber !== undefined) {
+        // Read from now on: a person's comment after this one resumes the PR.
+        await sessionStore.setLastReadCommentAt?.(action.pullRequestNumber, new Date().toISOString());
+        await postAndRecordComment(gitHubClient, sessionStore, action.pullRequestNumber, body);
+      } else if (action.issueNumber !== undefined) {
+        await postAndRecordComment(gitHubClient, sessionStore, action.issueNumber, body);
+      }
+      await sessionStore.createSession({
+        issueNumber: action.issueNumber,
+        ...(action.pullRequestNumber !== undefined && { pullRequestNumber: action.pullRequestNumber }),
+        phase: "halted",
+        status: "completed",
+        result: {
+          ...(action.pullRequestHeadSha !== undefined && { pullRequestHeadSha: action.pullRequestHeadSha }),
+          agentRuns: action.agentRuns,
+        },
       });
       return {};
     }

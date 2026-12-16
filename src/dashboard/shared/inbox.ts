@@ -24,6 +24,8 @@ import { actionVerb, STAGES, type StatusTone, type WorkView } from './work-view.
  *   starts it (#246).
  * - `approval`: a PR parked by the `review` label, to approve and merge here
  *   (#274), and every approval under way until its PR has merged (#276, #278).
+ * - `halted`: work Shipyard stopped at its run limit (`MAX_AGENT_RUNS` agent
+ *   runs) and will not touch again until a person answers on GitHub.
  * - `review`: a PR Shipyard has asked a person to review on GitHub (Project SDLC).
  * - `failure`: an action an engine ran that failed, until an engine takes the
  *   work up again, an action on it succeeds (#57), or the card is dismissed.
@@ -31,10 +33,10 @@ import { actionVerb, STAGES, type StatusTone, type WorkView } from './work-view.
  * A new source is one more function from the dashboard's state to cards, added
  * to `buildInbox`; nothing that draws the inbox has to know of it.
  */
-export type InboxSource = 'fleet' | 'disk' | 'keep-awake' | 'approval' | 'review' | 'failure';
+export type InboxSource = 'fleet' | 'disk' | 'keep-awake' | 'halted' | 'approval' | 'review' | 'failure';
 
 /** The sources in the order their cards are listed, most pressing first. */
-export const INBOX_SOURCES: readonly InboxSource[] = ['disk', 'keep-awake', 'approval', 'review', 'failure', 'fleet'];
+export const INBOX_SOURCES: readonly InboxSource[] = ['disk', 'keep-awake', 'halted', 'approval', 'review', 'failure', 'fleet'];
 
 /** The one thing a card's big button does. */
 export type InboxAction =
@@ -169,6 +171,46 @@ function approvalCards(works: readonly WorkView[]): InboxCard[] {
 }
 
 /**
+ * A card for every piece of work Shipyard has halted at its run limit. An
+ * alarm, not a notice: it stays until a person answers on GitHub, which is
+ * where its button goes.
+ */
+function haltedCards(works: readonly WorkView[]): InboxCard[] {
+  const cards: InboxCard[] = [];
+  for (const work of works) {
+    const halted = work.pair.halted;
+    if (!halted || work.engine || work.pair.disabled) continue;
+    const pr = work.pair.pr;
+    const issue = work.pair.issue;
+    const href = pr && work.prUrl ? work.prUrl : work.issueUrl;
+    const what = pr && work.prUrl ? `PR #${pr.number}` : issue ? `issue #${issue.number}` : 'it';
+    cards.push({
+      id: `halted:${work.key}@${halted.haltedAt}`,
+      source: 'halted',
+      workKey: work.key,
+      color: work.hue,
+      accent: 'alarm',
+      eyebrow: 'Halted: it needs you',
+      repo: work.repo,
+      title: pr ? pullRequestTitle(work) : work.title,
+      facts: pr ? pullRequestFacts(work) : [],
+      line: { text: `${halted.agentRuns} agent runs without finishing. Shipyard does nothing more until you answer`, tone: 'problem' },
+      action: href
+        ? {
+            type: 'open',
+            href,
+            label: `Open ${what}`,
+            hint: `Comment on ${what} to tell Shipyard what to do, or push to its branch, and Shipyard resumes; label it manual to keep Shipyard off it`,
+          }
+        : null,
+      links: workLinks(work).filter((link) => link.href !== href),
+      dismissible: false,
+    });
+  }
+  return cards;
+}
+
+/**
  * A card for every PR Shipyard has asked a person to review on GitHub, and for
  * every PR whose failing checks Shipyard has stopped trying to fix on their
  * commit, because its fix pushed nothing.
@@ -177,6 +219,7 @@ function reviewCards(works: readonly WorkView[]): InboxCard[] {
   const cards: InboxCard[] = [];
   for (const work of works) {
     const pr = work.pair.pr;
+    if (work.pair.halted) continue;
     if (pr && work.prUrl && work.pair.checksNeedPerson === true && pr.checksStatus === 'failure' && !work.pair.disabled && !work.engine) {
       cards.push({
         id: `checks:${work.key}`,
@@ -425,6 +468,7 @@ export function buildInbox(input: InboxInput): InboxCard[] {
     ...fleetCards(input.notices),
     ...diskCards(input.disk, input.crews),
     ...keepAwakeCards(input.keepAwake),
+    ...haltedCards(works),
     ...approvalCards(works),
     ...reviewCards(works),
     ...failureCards(input.failures, works, input.nowMs, input.failureShowMs),

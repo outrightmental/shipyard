@@ -164,6 +164,9 @@ export interface LifecyclePair {
    *  for them on this commit pushed nothing, and it does not try the same
    *  commit again. A new commit or a comment from a person takes it up again. */
   checksNeedPerson?: boolean;
+  /** Set while Shipyard has halted the work at its run limit and waits for a
+   *  person to comment on it or push to it. An error; the inbox lists it. */
+  halted?: { agentRuns: number; haltedAt: string };
   /** Set on work in a repository Shipyard is subscribed to and no fleet member
    *  is assigned: it is on the field, and nothing is coming for it until one is. */
   unassigned?: boolean;

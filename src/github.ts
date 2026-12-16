@@ -1943,8 +1943,8 @@ export async function loadSnapshot(
   }
 
   // For PRs whose latest completed session is `request-review` — or an
-  // `approval` still waiting on its merge, or a failing-checks try parked on
-  // the commit it ended on — check for new human comments since
+  // `approval` still waiting on its merge, a failing-checks try parked on
+  // the commit it ended on, or a `halted` waiting on a person — check for new human comments since
   // the last-read timestamp. This drives the re-queue signal both in project
   // mode and for `review`-labelled work; in plain auto-merge mode no such
   // sessions exist, so the guard below skips every PR without extra API calls.
@@ -1962,7 +1962,12 @@ export async function loadSnapshot(
         pr.checksStatus === "failure" &&
         latest?.phase === "address-failing-checks" &&
         latest.result?.pullRequestHeadSha === pr.headSha;
-      if (latest?.phase !== "request-review" && latest?.phase !== "approval" && !parkedOnChecks) {
+      if (
+        latest?.phase !== "request-review" &&
+        latest?.phase !== "approval" &&
+        latest?.phase !== "halted" &&
+        !parkedOnChecks
+      ) {
         return pr;
       }
 

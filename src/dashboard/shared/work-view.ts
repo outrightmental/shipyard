@@ -147,6 +147,7 @@ const VERBS: Readonly<Record<string, { doing: string; done: string }>> = {
   'resolve-conflicts': { doing: 'resolving conflicts', done: 'resolved conflicts' },
   'squash-merge': { doing: 'merging', done: 'merged' },
   'request-review': { doing: 'requesting review', done: 'requested review' },
+  halt: { doing: 'halting', done: 'halted' },
 };
 
 /** "implementing", "fixing checks", … — or the action's own name for one this
@@ -202,6 +203,11 @@ export function workStatus(params: {
   // Merged is an outcome nobody has to act on; manual is blocked by being manual.
   if (pair.disabled) return { text: 'manual — Shipyard leaves it to you', tone: 'plain', signal: 'blocked', brief: 'manual' };
   if (pair.prPhase === 'completed') return { text: 'merged', tone: 'plain', signal: null };
+  if (pair.halted) {
+    return dark
+      ? { text: 'halted', tone: 'problem', signal: 'error' }
+      : { text: `halted after ${pair.halted.agentRuns} agent runs — it needs you`, tone: 'problem', signal: 'error', brief: 'halted' };
+  }
   if (pair.prPhase === 'inactive') return { text: pair.projectStatus || 'out of the queue', tone: 'plain', signal: null };
   if (failure) {
     // Shipyard retries a failed action by itself, so this says so; the error is
@@ -370,6 +376,7 @@ export function workGlyph(
     case 'waiting-ci': return 'checks';
     case 'review': return 'eye';
   }
+  if (work.pair.halted) return 'person';
   if (work.pair.prPhase === 'completed') return 'merged';
   if (work.pair.approval === 'approved' || work.approval.approved) return 'approved';
   // Rebased next whatever its checks say (#40), so no cross for them.

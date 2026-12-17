@@ -100,11 +100,18 @@ test("the only saturated colors in tokens.css are the named status signals, each
   }
 });
 
+/**
+ * The one saturated color the dashboard may bring outside tokens.css: the
+ * mark's own red, which is the artwork (#79), not a signal of burn.
+ */
+const OWN_COLORS = new Set(["src/dashboard/console/mark.ts: #ff0000"]);
+
 test("nothing else in the dashboard brings a saturated color of its own", () => {
   const offenders: string[] = [];
   for (const file of dashboardSources()) {
     for (const { literal, rgb } of colorLiterals(withoutComments(readFileSync(file, "utf-8")))) {
-      if (!hueFree(rgb)) offenders.push(`${relative(ROOT, file)}: ${literal}`);
+      const found = `${relative(ROOT, file)}: ${literal}`;
+      if (!hueFree(rgb) && !OWN_COLORS.has(found)) offenders.push(found);
     }
   }
   assert.deepEqual(

@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import os from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
+import { ANTHROPIC_PROFILE_URL, AnthropicUsageMonitor, loginDigest } from "../src/anthropic-usage.js";
 import { EventEmitter, type DashboardEvent } from "../src/event-emitter.js";
 import { enrollMachine, EnrollRefused, waitUntilOnline } from "../src/fleet/enroll.js";
 import { GitHubTokenKeeper, RENEW_WITH_LESS_THAN_MS } from "../src/fleet/github-token.js";
@@ -714,6 +715,39 @@ test("a member refused a token for a repository says so only for as long as that
   await until("the note to be taken back", async () => (await notes()).length === 0);
   assert.equal(member.tokens.current(), "ghs_token_1");
   assert.deepEqual(h.minted, [{ repositories: ["widgets"] }], "with no token asked for that GitHub could have answered");
+});
+
+test("a member says which Claude account it is logged in to, as its usage reading learns it, and the address goes nowhere else (#81)", async (t) => {
+  const h = await harness(t);
+  const enrolled = await enroll(h);
+  const { member, emitter } = await startMember(t, h);
+  const account = async () => (await h.state()).members[0]?.claudeAccount ?? null;
+  await until("it to be heard from", async () => (await h.state()).members[0]?.lastSeenAt !== null);
+  assert.equal(await account(), null, "nothing is said before it is known");
+
+  // As the engine pool wires it (src/index.ts): the usage monitor tells the member whose account it reads.
+  let email = "Seat.Two@example.com";
+  const fetchImpl = (async (input: string | URL | Request) => String(input) === ANTHROPIC_PROFILE_URL
+    ? Response.json({ account: { email } })
+    : Response.json({ five_hour: { utilization: 12, resets_at: new Date(Date.now() + 3_600_000).toISOString() }, seven_day: null })) as typeof fetch;
+  const usage = new AnthropicUsageMonitor({ token: "sk-ant-oat01-one", emitter, fetchImpl, onAccount: (said) => member.setClaudeAccount(said) });
+  const reading = await usage.poll();
+  assert.equal(reading.login, loginDigest(email));
+  await until("the account to reach the platform", async () => (await account()) === "Seat.Two@example.com");
+
+  // The reading itself, which is what is told to Signal, carries only the digest.
+  await until("the reading to reach the platform", async () =>
+    (await cachedEvents(h.platform.p, enrolled.memberId)).some((event) => event.type === "usage-update"));
+  const cached = (await cachedEvents(h.platform.p, enrolled.memberId)).filter((event) => event.type === "usage-update");
+  assert.ok(!JSON.stringify(cached).toLowerCase().includes("seat.two@example.com"), "the address is not on the reading");
+
+  // Logged in to another account (a new token): said at once.
+  email = "seat.three@example.com";
+  await new AnthropicUsageMonitor({ token: "sk-ant-oat01-two", emitter, fetchImpl, onAccount: (said) => member.setClaudeAccount(said) }).poll();
+  await until("the new account", async () => (await account()) === "seat.three@example.com");
+  // Logged in to none: said as none.
+  member.setClaudeAccount(null);
+  await until("no account", async () => (await account()) === null);
 });
 
 test("which repositories changed between two configurations", () => {

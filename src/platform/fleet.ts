@@ -90,6 +90,8 @@ export interface MemberRow extends Row {
   notes: MemberNote[];
   /** The id of the process last heard from: a new one means the member started again. */
   boot: string | null;
+  /** The address of the Claude account it last said it is logged in to; null or absent when it has said none (#81). */
+  claudeAccount?: string | null;
 }
 
 export interface RepoRow extends Row {
@@ -151,6 +153,7 @@ export function memberView(row: MemberRow, repos: readonly RepoRow[], connection
     maxConcurrency: row.maxConcurrency,
     repos: repos.filter((repo) => repo.memberId === row.id).map((repo) => repo.repo).sort(),
     notes: row.notes ?? [],
+    claudeAccount: row.claudeAccount ?? null,
     connected: connections.some((connection) => connection.kind === "member" && connection.memberId === row.id),
   };
 }
@@ -269,7 +272,7 @@ export async function enroll(p: Platform, request: EnrollRequest): Promise<Enrol
     if (existing && existing.id === previousId) {
       const token = newToken(p, existing.id);
       const name = cleanName(request.name, existing.name);
-      await p.table.update(MEMBER, existing.id, { tokenHash: sha256(token), host, commit, name, notes: [] });
+      await p.table.update(MEMBER, existing.id, { tokenHash: sha256(token), host, commit, name, notes: [], claudeAccount: null });
       await refreshConfigVersion(p, existing.id);
       return { memberId: existing.id, name, token, ...settings, reenrolled: true };
     }
@@ -294,6 +297,7 @@ export async function enroll(p: Platform, request: EnrollRequest): Promise<Enrol
     configVersion: "",
     notes: [],
     boot: null,
+    claudeAccount: null,
   };
   const engineDefaults = await getEngineDefaults(p);
   member.configVersion = configVersionOf(member, [], engineDefaults);
@@ -385,17 +389,35 @@ function sameNotes(a: readonly MemberNote[], b: readonly MemberNote[]): boolean 
   return a.length === b.length && a.every((note, i) => note.code === b[i]!.code && note.message === b[i]!.message);
 }
 
+/** The longest an address can be (RFC 5321). */
+const MAX_ACCOUNT_LENGTH = 254;
+
+/**
+ * The Claude account a member says it is logged in to: an address, or null
+ * for none. Undefined when what it said is not one, which changes nothing.
+ */
+function cleanAccount(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const email = value.trim();
+  if (email.length > MAX_ACCOUNT_LENGTH || !/^[^\s@]+@[^\s@]+$/.test(email)) return undefined;
+  return email;
+}
+
 export interface MemberReport {
   boot?: unknown;
   commit?: unknown;
   host?: unknown;
   /** Every problem it has right now; an empty list clears them. Absent leaves them as they were. */
   notes?: unknown;
+  /** The address of the Claude account it is logged in to, or null for none. Absent leaves it as it was. */
+  claudeAccount?: unknown;
 }
 
 /**
  * Take in what a member's post says about it — that it is there, which
- * process and commit it is, what is wrong with it — writing only what changed.
+ * process and commit it is, what is wrong with it, which Claude account it is
+ * logged in to — writing only what changed.
  * Returns the row as it now is, and whether this is a process not heard from
  * before (the member started again) or something an operator would see changed.
  */
@@ -429,6 +451,13 @@ export async function recordMemberReport(
   const notes = cleanNotes(report.notes, at);
   if (notes !== null && !sameNotes(notes, member.notes ?? [])) {
     patch["notes"] = notes;
+    changed = true;
+  }
+
+  // Which account a member is on is what its card on the Fleet page names.
+  const claudeAccount = cleanAccount(report.claudeAccount);
+  if (claudeAccount !== undefined && claudeAccount !== (member.claudeAccount ?? null)) {
+    patch["claudeAccount"] = claudeAccount;
     changed = true;
   }
 

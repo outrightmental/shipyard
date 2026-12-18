@@ -30,7 +30,7 @@ Underneath is [Shipyard's engine](design/ENGINE.md), which does all of this on o
 ```
 
 - **Dashboard** is the engine's own, as it is drawn — [the field and the inbox](design/DASHBOARD.md) — for the whole fleet. Work that is burning is at the top, **grouped by the fleet member burning it**, with that member's own Claude usage in its heading, and how its machine is doing along the heading's right-hand end. Everything else is below, grouped by repository.
-- **Fleet** is the machines: which are online, the commit each runs, its Claude usage, how many cylinders it has, how its machine is doing, what it is assigned.
+- **Fleet** is the machines: which are online, the commit each runs, the Claude account each is logged in to and its usage, how many cylinders it has, how its machine is doing, what it is assigned.
 - **Repositories** is where Shipyard is connected to GitHub and where work is given out: subscribe to a repository, and assign it to a fleet member.
 - **Settings** is how Shipyard runs, platform-wide: the engine defaults — the model and effort for each development phase — that every repository uses unless its own settings on Repositories say otherwise.
 - **The inbox**, down the right-hand edge, is everything waiting on a person: a PR to approve, and whatever is stopping work across the fleet.
@@ -160,7 +160,7 @@ The platform is serverless, and one Terraform root:
 | Its state | one DynamoDB table |
 | Sign-in | Outright Mental ID (`id.outrightmental.com`), by OpenID Connect: the console is its public client `shipyard`, and the API takes only access tokens issued for that client. Nothing of it is owned here. |
 | The GitHub App's key | SSM, written when you connect GitHub; never in the table or the repository |
-| The fleet's Claude quota | told to Signal as each member reads it, by the function as the role it runs as: the request is signed, and no token is held anywhere. Each reading names its account by a digest of the login's address, which the member asks Anthropic's profile endpoint for once per login token, and Signal matches it to the subscription whose address it holds: the address never leaves the machine. Signal's own Terraform (`outrightmental/operations`) publishes the route's address and ARN in SSM (`/signal/tell-by-role/url`, `/signal/tell-by-role/arn`), so it is applied first. An older deploy read a token from `/shipyard/signal-tell-token`: if that parameter was ever written, nothing reads it now and the operator can delete it |
+| The fleet's Claude quota | told to Signal as each member reads it, by the function as the role it runs as: the request is signed, and no token is held anywhere. Each reading names its account by a digest of the login's address, which the member asks Anthropic's profile endpoint for once per login token, and Signal matches it to the subscription whose address it holds: the address is never on a reading, and is never told to Signal. The member says the address only to Shipyard, with its other reports, so the Fleet page can name the account on its card. Signal's own Terraform (`outrightmental/operations`) publishes the route's address and ARN in SSM (`/signal/tell-by-role/url`, `/signal/tell-by-role/arn`), so it is applied first. An older deploy read a token from `/shipyard/signal-tell-token`: if that parameter was ever written, nothing reads it now and the operator can delete it |
 
 Three Terraform roots, all in the studio's shared state bucket:
 

@@ -8,7 +8,7 @@ import { ApiError, errorLine, type Api } from "../src/dashboard/console/api.js";
 import type { Auth } from "../src/dashboard/console/auth.js";
 import { normalizeConfig } from "../src/dashboard/console/config.js";
 import { noticeCard, sumFleet } from "../src/dashboard/console/fleet-merge.js";
-import { enrollCommands, machineSpecs, memberStanding, REPO_DRAG_TYPE, reposShown, ShipyardFleet } from "../src/dashboard/console/fleet-page.js";
+import { claudeAccountView, enrollCommands, machineSpecs, memberStanding, REPO_DRAG_TYPE, reposShown, ShipyardFleet } from "../src/dashboard/console/fleet-page.js";
 import { FleetStore } from "../src/dashboard/console/fleet-store.js";
 import {
   forgetKeptRepositories,
@@ -50,7 +50,7 @@ const GITHUB: GitHubStatus = {
 function member(id: string, name: string, repos: string[], overrides: Partial<FleetMember> = {}): FleetMember {
   return {
     id, name, status: "active", enrolledAt: at(-86_400_000), enrolledBy: null, lastSeenAt: at(-5_000), commit: "abc1234",
-    host: null, maxConcurrency: 2, repos, notes: [], connected: true, ...overrides,
+    host: null, maxConcurrency: 2, repos, notes: [], claudeAccount: null, connected: true, ...overrides,
   };
 }
 
@@ -1224,6 +1224,50 @@ test("a member's machine is said with its total memory, beside its other fixed s
   view.members = view.members.map((m) => (m.id === "m_a" ? { ...m, host } : m));
   assert.match(flatten(card("atlas")), /<dt>Machine<\/dt>[\s\S]*atlas\.local[\s\S]*linux · x64 · 4 cpus · 16 GB · node 24\.22\.3/);
   assert.match(flatten(card("borealis")), /<dt>Machine<\/dt>[\s\S]*not said yet/, "a member that has not said its machine says so");
+});
+
+test("a member's Claude account is named by its address, and one it has not said or has lost says so", () => {
+  const lapsedNote = { code: "CLAUDE_AUTH", message: "the Claude CLI is not logged in on this machine: run  claude login  there", at: at() };
+  const unconfigured = { status: "unconfigured", window: null, usedPercent: null, resetsAtMs: null, fetchedAtMs: NOW, reason: "no Claude login to read it with" } as const;
+  const known = member("m_a", "atlas", [], { claudeAccount: "seat.two@example.com" });
+
+  assert.deepEqual(
+    { ...claudeAccountView(known, null), title: undefined },
+    { email: "seat.two@example.com", standing: null, title: undefined },
+  );
+  assert.match(claudeAccountView(known, null).title, /The Claude account atlas is logged in to/);
+  // Not said yet: just enrolled, or on a commit from before members said so.
+  assert.deepEqual(claudeAccountView(member("m_b", "borealis", []), null).standing, null);
+  assert.equal(claudeAccountView(member("m_b", "borealis", []), null).email, null);
+  assert.match(claudeAccountView(member("m_b", "borealis", []), null).title, /has not said which Claude account/);
+  // Logged in to none, as its usage reading says too.
+  const none = claudeAccountView(member("m_b", "borealis", []), unconfigured);
+  assert.deepEqual(none.standing, { word: "not logged in", tone: "down" });
+  assert.equal(none.title, "no Claude login to read it with");
+  // Its login lapsed: the address it was on, if any, and that it is on it no longer.
+  const lapsed = claudeAccountView({ ...known, notes: [lapsedNote] }, null);
+  assert.equal(lapsed.email, "seat.two@example.com");
+  assert.deepEqual(lapsed.standing, { word: "login lapsed", tone: "down" });
+  assert.match(lapsed.title, /was last logged in to seat\.two@example\.com, and is not now: the Claude CLI is not logged in/);
+  assert.equal(claudeAccountView(member("m_c", "cirrus", [], { notes: [lapsedNote] }), unconfigured).title, lapsedNote.message);
+  // Another note says nothing about the account.
+  assert.equal(claudeAccountView({ ...known, notes: [{ code: "UPDATE_BLOCKED", message: "local changes", at: at() }] }, null).standing, null);
+
+  // And on the Fleet page, as the first fact on each member's card.
+  const { page, card } = fleetPage();
+  const view = (page as unknown as { _view: { members: FleetMember[] } })._view;
+  view.members = view.members.map((m) =>
+    m.id === "m_a" ? { ...m, claudeAccount: "seat.two@example.com" }
+    : m.id === "m_c" ? { ...m, claudeAccount: "seat.three@example.com", notes: [lapsedNote] }
+    : m);
+  const atlas = flatten(card("atlas"));
+  assert.match(atlas, /<dl class="console-facts">\s*<div>\s*<dt>Claude account<\/dt>/, "the account comes before its usage");
+  assert.match(atlas, /<dt>Claude account<\/dt>[\s\S]*<span class="console-account">seat\.two@example\.com<\/span>[\s\S]*<dt>Claude usage<\/dt>/);
+  assert.match(flatten(card("borealis")), /<dt>Claude account<\/dt>[\s\S]*not said yet[\s\S]*<dt>Claude usage<\/dt>/);
+  const cirrus = flatten(card("cirrus"));
+  assert.match(cirrus, /seat\.three@example\.com<\/span>\s*<span class="console-standing is-down">login lapsed<\/span>/);
+  const cirrusAccount = cirrus.slice(cirrus.indexOf("<dt>Claude account</dt>"), cirrus.indexOf("<dt>Claude usage</dt>"));
+  assert.ok(!cirrusAccount.includes("not said yet"), "a member that said its account does not also say it has not");
 });
 
 // ── Re-assigning by drag and drop ───────────────────────────────────────────

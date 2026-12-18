@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { load as loadYaml } from "js-yaml";
 import type { EnvConfig, ProjectEnvConfig } from "../env-config.js";
 import type { EventEmitter } from "../event-emitter.js";
-import type { MemberAck, MemberConfig, MemberPush } from "../shared/protocol.js";
+import { NOTE_CLAUDE_AUTH, type MemberAck, type MemberConfig, type MemberPush } from "../shared/protocol.js";
 import { shortCommit } from "../shared/release.js";
 import { GitHubTokenKeeper } from "./github-token.js";
 import { checkoutCommit, defaultHome, hostInfo, readEnrollment, readToken, REPO_ROOT, type Enrollment } from "./machine.js";
@@ -28,7 +28,7 @@ import { Uplink } from "./uplink.js";
 /** A note a member raises about itself, by the code an operator's console groups it under. */
 export const NOTE_UPDATE = "UPDATE_BLOCKED";
 export const NOTE_GITHUB = "GITHUB_TOKEN";
-export const NOTE_CLAUDE = "CLAUDE_AUTH";
+export const NOTE_CLAUDE = NOTE_CLAUDE_AUTH;
 
 /** How long a member that cannot update itself waits before it looks again. */
 const UPDATE_RETRY_MS = 10 * 60_000;
@@ -372,6 +372,11 @@ export class FleetMember {
   /** Something wrong with this member that an operator should see, or that it no longer is. */
   setNote(code: string, message: string | null): void {
     this.uplink.setNote(code, message);
+  }
+
+  /** Which Claude account this machine is logged in to, for its card on the Fleet page: its address, or null for none. */
+  setClaudeAccount(email: string | null): void {
+    this.uplink.setClaudeAccount(email);
   }
 
   /** Say it is still there: for the while before its engines are started, when nothing else does. */

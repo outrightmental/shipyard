@@ -1,9 +1,10 @@
 import { LitElement, html, nothing } from 'lit';
-import { memberOnline, type FleetMember, type HostInfo } from '../../shared/protocol.js';
+import { memberOnline, NOTE_CLAUDE_AUTH, type FleetMember, type HostInfo } from '../../shared/protocol.js';
 import { sameCommit, shortCommit } from '../../shared/release.js';
 import { formatBytes, formatDuration } from '../shared/format.js';
 import { systemView } from '../shared/system-view.js';
 import { usageGaugeView, usageLimitUntilMs } from '../shared/usage-gauge.js';
+import type { AccountUsage } from '../store/types.js';
 import { liveHold } from '../shared/vitals.js';
 import { errorLine, repoPath, type Api } from './api.js';
 import type { ConsoleView, FleetStore } from './fleet-store.js';
@@ -27,6 +28,37 @@ export function machineSpecs(host: HostInfo): string {
   const memoryMb = host.totalMemoryMb;
   const memory = typeof memoryMb === 'number' && Number.isFinite(memoryMb) && memoryMb > 0 ? formatBytes(memoryMb * 1024 * 1024) : '';
   return [host.platform, host.arch, host.cpus ? `${host.cpus} cpus` : '', memory, host.node ? `node ${host.node}` : ''].filter(Boolean).join(' · ');
+}
+
+/**
+ * Which Claude account a member is logged in to, as its card says it (#81):
+ * - `email`: the address it last said, when it said one;
+ * - `standing`: a word for what is wrong with it, or null when nothing is —
+ *   "login lapsed" while the member says its Claude CLI is not logged in (its
+ *   `CLAUDE_AUTH` note), "not logged in" when it says it is logged in to none
+ *   and its usage reading agrees, else null;
+ * - `title`: the tooltip, saying what the address is or why there is none.
+ * A member that has not said which yet — just enrolled, or running a commit
+ * from before members said so — has neither an address nor a standing.
+ */
+export function claudeAccountView(
+  member: Pick<FleetMember, 'name' | 'notes' | 'claudeAccount'>,
+  usage: AccountUsage | null,
+): { email: string | null; standing: { word: string; tone: 'held' | 'down' } | null; title: string } {
+  const email = member.claudeAccount ?? null;
+  const lapsed = member.notes.find((note) => note.code === NOTE_CLAUDE_AUTH);
+  if (lapsed) {
+    return {
+      email,
+      standing: { word: 'login lapsed', tone: 'down' },
+      title: email ? `${member.name} was last logged in to ${email}, and is not now: ${lapsed.message}` : lapsed.message,
+    };
+  }
+  if (email) return { email, standing: null, title: `The Claude account ${member.name} is logged in to: its work and its usage count against it` };
+  if (usage?.status === 'unconfigured') {
+    return { email: null, standing: { word: 'not logged in', tone: 'down' }, title: usage.reason || `${member.name} is logged in to no Claude account` };
+  }
+  return { email: null, standing: null, title: `${member.name} has not said which Claude account it is logged in to yet` };
 }
 
 /** How a member stands, in a word and a tone, at `nowMs`. */
@@ -334,6 +366,7 @@ export class ShipyardFleet extends LitElement {
     const crew = this.store?.getState().fleet?.find((candidate) => candidate.id === member.id) ?? null;
     // As the member's heading on the dashboard reads it: LIMIT while its usage limit holds its pool.
     const gauge = usageGaugeView(crew?.usage ?? null, nowMs, usageLimitUntilMs(liveHold(crew?.hold ?? null, nowMs)));
+    const account = claudeAccountView(member, crew?.usage ?? null);
     const host = member.host;
     // Its machine as last measured, as its heading on the dashboard reads it: not said of a member that is away.
     const system = crew?.online && crew.system ? systemView(crew.system) : null;
@@ -372,6 +405,15 @@ export class ShipyardFleet extends LitElement {
         </p>` : nothing}
 
         <dl class="console-facts">
+          <div>
+            <dt>Claude account</dt>
+            <dd title="${account.title}">
+              ${account.email ? html`<span class="console-account">${account.email}</span>` : nothing}
+              ${account.standing
+                ? html`<span class="console-standing is-${account.standing.tone}">${account.standing.word}</span>`
+                : account.email ? nothing : html`<span class="console-faint">not said yet</span>`}
+            </dd>
+          </div>
           <div>
             <dt>Claude usage</dt>
             <dd title="${gauge.title}">

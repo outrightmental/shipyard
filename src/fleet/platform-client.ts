@@ -43,6 +43,11 @@ export interface MemberReport {
   host?: HostInfo;
   /** Every problem it has right now; an empty list clears them. */
   notes?: Array<Pick<MemberNote, "code" | "message">>;
+  /**
+   * The address of the Claude account it is logged in to; null when it has
+   * none, or its profile names none. Absent until it has found out (#81).
+   */
+  claudeAccount?: string | null;
 }
 
 export interface GitHubToken {

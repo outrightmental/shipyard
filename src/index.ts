@@ -1721,10 +1721,13 @@ async function main(): Promise<void> {
   }
   // Feeds the header's Claude usage gauge, and says in the log whenever the
   // reading changes — including when there is none to be had, and why.
+  const fleetMember = fleet;
   const usageMonitor = new AnthropicUsageMonitor({
     token: envConfig.anthropic_usage_token,
     emitter,
     log: write,
+    // A fleet member names the account it is logged in to on its Fleet card (#81).
+    ...(fleetMember ? { onAccount: (email: string | null) => fleetMember.setClaudeAccount(email) } : {}),
   });
   usageMonitor.start();
 

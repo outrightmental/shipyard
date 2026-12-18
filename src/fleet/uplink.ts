@@ -133,6 +133,8 @@ export class Uplink {
   private retryMs = RETRY_FIRST_MS;
   private unsubscribe: (() => void) | null = null;
   private readonly notes = new Map<string, string>();
+  /** The Claude account this member is logged in to, as it last found out; undefined until it has. */
+  private claudeAccount: string | null | undefined = undefined;
   private wasUnreachable = false;
 
   private socket: WebSocket | null = null;
@@ -156,9 +158,25 @@ export class Uplink {
     void this.beat();
   }
 
+  /**
+   * Which Claude account this member is logged in to: its address, or null
+   * when it is logged in to none. Said with every post from here on, so the
+   * platform has it again whatever it missed; a change is said at once.
+   */
+  setClaudeAccount(email: string | null): void {
+    if (this.claudeAccount === email) return;
+    this.claudeAccount = email;
+    void this.beat();
+  }
+
   private report(): MemberReport {
     const notes: Array<Pick<MemberNote, "code" | "message">> = [...this.notes].map(([code, message]) => ({ code, message }));
-    return { boot: this.options.boot, commit: this.options.commit, notes };
+    return {
+      boot: this.options.boot,
+      commit: this.options.commit,
+      notes,
+      ...(this.claudeAccount !== undefined ? { claudeAccount: this.claudeAccount } : {}),
+    };
   }
 
   // ── Up ─────────────────────────────────────────────────────────────────────

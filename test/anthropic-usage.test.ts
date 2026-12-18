@@ -7,6 +7,7 @@ import {
   ANTHROPIC_PROFILE_URL,
   ANTHROPIC_USAGE_URL,
   AnthropicUsageMonitor,
+  fetchLoginAccount,
   fetchLoginDigest,
   loginDigest,
   USAGE_POLL_INTERVAL_MS,
@@ -1045,4 +1046,74 @@ test("AnthropicUsageMonitor asks nobody whose a token is when the reading failed
 
   await monitor.poll();
   assert.deepEqual(calls.map((call) => call.url), [ANTHROPIC_USAGE_URL]);
+});
+
+// ─── Whose account a member is logged in to (#81) ────────────────────────────
+
+test("fetchLoginAccount reads the account's address, trimmed, beside its digest", async () => {
+  const { fetchImpl } = accountFetch(() => jsonResponse({ account: { email: `  ${ADDRESS}\n` } }));
+  assert.deepEqual(await fetchLoginAccount(TOKEN, { fetchImpl }), { settled: true, login: loginDigest(ADDRESS), email: ADDRESS });
+  assert.deepEqual(
+    await fetchLoginAccount(TOKEN, { fetchImpl: accountFetch(() => jsonResponse({ account: { email: "no address" } })).fetchImpl }),
+    { settled: true, login: null, email: null },
+  );
+  assert.deepEqual(
+    await fetchLoginAccount(TOKEN, { fetchImpl: accountFetch(() => jsonResponse({}, 500)).fetchImpl }),
+    { settled: false, login: null, email: null },
+  );
+});
+
+test("AnthropicUsageMonitor tells whose account it reads once it is known, and again only when that changes", async () => {
+  const emitter = new EventEmitter();
+  const told: Array<string | null> = [];
+  let profiles = 0;
+  const { fetchImpl } = accountFetch(() => {
+    profiles += 1;
+    return jsonResponse(profiles === 1 ? PROFILE_BODY : { account: { email: "seat.three@example.com" } });
+  });
+  const { readCredentials } = fakeCredentials(claudeCredentials("first"), claudeCredentials("first"), claudeCredentials("switched"));
+  const monitor = new AnthropicUsageMonitor({ token: null, emitter, fetchImpl, clock: () => NOW, readCredentials, onAccount: (email) => told.push(email) });
+
+  await monitor.poll();
+  await monitor.poll();
+  assert.deepEqual(told, [ADDRESS], "said once, not with every reading");
+  await monitor.poll();
+  assert.deepEqual(told, [ADDRESS, "seat.three@example.com"]);
+});
+
+test("AnthropicUsageMonitor tells no account when there is no login, and nothing while it cannot find out", async () => {
+  const emitter = new EventEmitter();
+  const told: Array<string | null> = [];
+  const onAccount = (email: string | null) => told.push(email);
+
+  // No login at all: an account known to be none.
+  await new AnthropicUsageMonitor({ token: null, emitter, clock: () => NOW, readCredentials: NOT_LOGGED_IN, onAccount }).poll();
+  assert.deepEqual(told, [null]);
+
+  // A profile that cannot be read, or a usage read that fails, says nothing of whose the login is.
+  told.length = 0;
+  const failing = accountFetch(() => jsonResponse({}, 429)).fetchImpl;
+  await new AnthropicUsageMonitor({ token: TOKEN, emitter, fetchImpl: failing, clock: () => NOW, onAccount }).poll();
+  const { fetchImpl: down } = fakeFetch(() => jsonResponse({}, 529));
+  await new AnthropicUsageMonitor({ token: TOKEN, emitter, fetchImpl: down, clock: () => NOW, onAccount }).poll();
+  assert.deepEqual(told, []);
+
+  // A failed profile read after a good one keeps the account it was.
+  let now = NOW;
+  let fail = false;
+  const { fetchImpl } = accountFetch(() => (fail ? jsonResponse({}, 503) : jsonResponse(PROFILE_BODY)));
+  const { readCredentials } = fakeCredentials(claudeCredentials("first"), claudeCredentials("renewed"));
+  const monitor = new AnthropicUsageMonitor({ token: null, emitter, fetchImpl, clock: () => now, readCredentials, onAccount });
+  await monitor.poll();
+  fail = true;
+  now += 60_000;
+  await monitor.poll();
+  assert.deepEqual(told, [ADDRESS]);
+
+  // One that throws does not stop the reading.
+  const throwing = new AnthropicUsageMonitor({
+    token: TOKEN, emitter, fetchImpl: accountFetch(() => jsonResponse(PROFILE_BODY)).fetchImpl, clock: () => NOW,
+    onAccount: () => { throw new Error("nobody listening"); },
+  });
+  assert.equal((await throwing.poll()).status, "ok");
 });

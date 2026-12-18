@@ -496,6 +496,37 @@ test("a member is seen when it posts, and what it says is wrong with it is kept 
   assert.equal((status.body["member"] as { online: boolean }).online, true);
 });
 
+test("a member says which Claude account it is logged in to, and the fleet names it until it says otherwise (#81)", async () => {
+  const t = testPlatform();
+  const atlas = await enrollMachine(t, "atlas");
+  assert.equal((await state(t)).members[0]!.claudeAccount, null, "not said before it says it");
+  await call(t, "POST", "/fleet/beat", { boot: "b1" }, { token: atlas.token });
+  await connect(t, "console-1", { console: true });
+
+  await call(t, "POST", "/fleet/beat", { boot: "b1", claudeAccount: "  seat.two@example.com " }, { token: atlas.token });
+  assert.equal((await state(t)).members[0]!.claudeAccount, "seat.two@example.com");
+  assert.ok(pushedTo(t, "console-1").some((message) => message["t"] === "changed"), "an open console reads the fleet again");
+  t.pushed.length = 0;
+
+  // Said again, or not said at all, it is left as it is, and no console is told.
+  await call(t, "POST", "/fleet/beat", { boot: "b1", claudeAccount: "seat.two@example.com" }, { token: atlas.token });
+  await call(t, "POST", "/fleet/beat", { boot: "b1" }, { token: atlas.token });
+  assert.equal((await state(t)).members[0]!.claudeAccount, "seat.two@example.com");
+  assert.ok(!pushedTo(t, "console-1").some((message) => message["t"] === "changed"));
+
+  // What is not an address changes nothing.
+  for (const claudeAccount of ["", "not an address", 42, "a@b".padEnd(300, "c"), { email: "x@y" }]) {
+    await call(t, "POST", "/fleet/beat", { boot: "b1", claudeAccount }, { token: atlas.token });
+    assert.equal((await state(t)).members[0]!.claudeAccount, "seat.two@example.com", `after ${JSON.stringify(claudeAccount)}`);
+  }
+
+  // A switch of login is named at once; logged in to none, none is.
+  await call(t, "POST", "/fleet/events", { boot: "b1", claudeAccount: "seat.three@example.com", events: [event("log-message", { message: "x" })] }, { token: atlas.token });
+  assert.equal((await state(t)).members[0]!.claudeAccount, "seat.three@example.com");
+  await call(t, "POST", "/fleet/beat", { boot: "b1", claudeAccount: null }, { token: atlas.token });
+  assert.equal((await state(t)).members[0]!.claudeAccount, null);
+});
+
 test("an open console is told each time a member is heard from, without having to read the fleet again", async () => {
   const t = testPlatform();
   const atlas = await enrollMachine(t, "atlas");
@@ -1200,7 +1231,7 @@ test("the fleet says what is stopping work: nothing connected, nothing assigned,
   const nowMs = Date.parse("2026-11-15T12:00:00Z");
   const member = (id: string, name: string, lastSeenAt: string | null, notes: FleetMember["notes"] = []): FleetMember => ({
     id, name, status: "active", enrolledAt: "2026-11-01T00:00:00Z", enrolledBy: null, lastSeenAt, commit: null, host: null,
-    maxConcurrency: 3, repos: [], notes, connected: false,
+    maxConcurrency: 3, repos: [], notes, claudeAccount: null, connected: false,
   });
   const repo = (name: string, memberId: string | null) => ({ repo: name, memberId, subscribedAt: "2026-11-01T00:00:00Z", subscribedBy: null, settings: {} });
   const connected: GitHubStatus = {

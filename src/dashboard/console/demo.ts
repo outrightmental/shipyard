@@ -38,7 +38,7 @@ const GITHUB: GitHubStatus = {
 function member(id: string, name: string, repos: string[], overrides: Partial<FleetMember> = {}): FleetMember {
   return {
     id, name, status: 'active', enrolledAt: iso(-9 * 86_400_000), enrolledBy: 'operator@example.com', lastSeenAt: iso(-4_000),
-    commit: '4e270b0aa1', maxConcurrency: 4, repos, notes: [], connected: true,
+    commit: '4e270b0aa1', maxConcurrency: 4, repos, notes: [], claudeAccount: `${name}@example.com`, connected: true,
     host: { hostname: `${name}.local`, platform: 'darwin', arch: 'arm64', osRelease: '25.1.0', node: '22.14.0', cpus: 12, totalMemoryMb: 36_864 },
     ...overrides,
   };

@@ -48,6 +48,9 @@ export interface MemberNote {
   at: string;
 }
 
+/** The note a member raises while its Claude CLI is not logged in, and so has no account to work with. */
+export const NOTE_CLAUDE_AUTH = "CLAUDE_AUTH";
+
 /** A fleet member, as the console sees it. */
 export interface FleetMember {
   id: string;
@@ -66,6 +69,11 @@ export interface FleetMember {
   /** The repositories assigned to it, "owner/repo". */
   repos: string[];
   notes: MemberNote[];
+  /**
+   * The address of the Claude account it is logged in to, as it last said
+   * (#81); null before it has said, or when it is logged in to none.
+   */
+  claudeAccount: string | null;
   /** Whether it holds a socket open right now. */
   connected: boolean;
 }
